@@ -1,0 +1,420 @@
+use openidea_http_client::cookies::CookieJar;
+use openidea_http_client::curl::{curl_to_http, request_to_curl};
+use openidea_http_client::env::LoadedEnvironments;
+use openidea_http_client::js_engine::{JsRuntimeContext, eval_json_path, eval_simple_xpath, execute_js};
+use openidea_http_client::model::{ProjectApiIndex, RequestKind};
+use openidea_http_client::parser::parse_http_document;
+use openidea_http_client::spring_scanner::{generate_http_for_endpoint, match_endpoint, scan_source_file};
+use openidea_http_client::variables::VariableContext;
+use openidea_http_client::HttpClientPlugin;
+use openidea_plugin::hover::HoverProvider;
+use openidea_plugin::language_features::LanguageFeatures;
+use openidea_plugin::mock::MockHost;
+use openidea_plugin::providers::{Document, Providers};
+use openidea_plugin::search::SearchProvider;
+use openidea_plugin::{HttpResponse, Plugin, Position};
+
+#[test]
+fn parses_http_ws_dubbo_mock_and_scripts() {
+    let text = r#"
+import auth.http
+
+<! {%
+    client.global.set('gKey', 'gVal');
+%}
+
+@host = https://api.example.com
+
+### Get User
+# @no-cookie-jar
+< {%
+    request.variables.set('sig', 'abc');
+%}
+GET {{host}}/users?
+    page=1&
+    size=20
+Accept: application/json
+
+> {%
+    client.test("ok", () => {
+        client.assert(response.status === 200, "expected 200");
+    });
+%}
+>> ./out/user.json
+
+### WS Stream
+WEBSOCKET wss://api.example.com/ws
+
+### Dubbo Call
+DUBBO dubbo://127.0.0.1:20880
+Interface-Name: com.example.OrderDubboService
+Method: getOrder
+Version: 1.0.0
+
+{
+  "orderId": 123
+}
+
+### Mock Server
+# @responseStatus 201
+MOCK_SERVER http://localhost:8088
+Content-Type: application/json
+
+{"ok": true}
+"#;
+
+    let doc = parse_http_document(text);
+    assert_eq!(doc.imports.len(), 1);
+    assert_eq!(doc.imports[0].path, "auth.http");
+    assert_eq!(doc.global_scripts.len(), 1);
+    assert_eq!(doc.variables.len(), 1);
+    assert_eq!(doc.variables[0].name, "host");
+    assert_eq!(doc.requests.len(), 4);
+
+    let r0 = &doc.requests[0];
+    assert_eq!(r0.kind, RequestKind::Http);
+    assert_eq!(r0.method, "GET");
+    assert_eq!(r0.url, "{{host}}/users?page=1&size=20");
+    assert!(r0.has_directive("no-cookie-jar"));
+    assert_eq!(r0.pre_scripts.len(), 1);
+    assert_eq!(r0.post_scripts.len(), 1);
+    assert_eq!(r0.response_redirect.as_ref().unwrap().path, "./out/user.json");
+
+    assert_eq!(doc.requests[1].kind, RequestKind::WebSocket);
+    assert_eq!(doc.requests[2].kind, RequestKind::Dubbo);
+    assert_eq!(doc.requests[3].kind, RequestKind::MockServer);
+    assert_eq!(doc.requests[3].directive_value("responseStatus"), Some("201"));
+}
+
+#[test]
+fn resolves_variables_env_and_builtins() {
+    let envs = LoadedEnvironments::parse(
+        Some("/proj/http-client.env.json".into()),
+        Some(r#"{"$shared":{"common":"1"},"dev":{"host":"http://localhost:8080","token":"pub"}}"#.into()),
+        Some("/proj/http-client.private.env.json".into()),
+        Some(r#"{"dev":{"token":"secret-priv"}}"#.into()),
+    );
+    let (shared, pub_e, priv_e) = envs.vars_for_env(Some("dev"));
+    let mut ctx = VariableContext::new("/proj".into(), "/proj/.idea/httpRequests".into());
+    ctx.shared_env = shared;
+    ctx.public_env = pub_e;
+    ctx.private_env = priv_e;
+    ctx.file_vars.insert("ver".into(), "v1".into());
+
+    let no_files = |_: &str| None;
+    let out = ctx.substitute("{{host}}/{{ver}}?t={{token}}&c={{common}}&id={{$uuid}}", &no_files);
+    assert!(out.starts_with("http://localhost:8080/v1?t=secret-priv&c=1&id="));
+    assert!(!out.contains("{{$uuid}}"));
+
+    let b64 = ctx.substitute("{{$fileToBase64('a.txt')}}", &|p| {
+        if p == "a.txt" { Some(b"hello".to_vec()) } else { None }
+    });
+    assert_eq!(b64, "aGVsbG8=");
+
+    let def = envs.find_variable_definition("token", Some("dev"));
+    assert_eq!(def.unwrap().0, "/proj/http-client.private.env.json");
+}
+
+#[test]
+fn cookie_jar_stores_and_matches_cookies() {
+    let mut jar = CookieJar::default();
+    jar.store_set_cookie(
+        "https://api.example.com/v1/login",
+        "SESSION=xyz123; Path=/v1; HttpOnly; Secure",
+        1000,
+    );
+    assert_eq!(
+        jar.cookie_header_for("https://api.example.com/v1/profile", 1010),
+        Some("SESSION=xyz123".to_string())
+    );
+    // Secure cookie must not be sent over plain HTTP
+    assert_eq!(
+        jar.cookie_header_for("http://api.example.com/v1/profile", 1010),
+        None
+    );
+    // Path mismatch
+    assert_eq!(
+        jar.cookie_header_for("https://api.example.com/v2/profile", 1010),
+        None
+    );
+}
+
+#[test]
+fn js_engine_executes_crypto_tests_and_jsonpath() {
+    let mut ctx = JsRuntimeContext {
+        request_body: r#"{"prop":"value"}"#.to_string(),
+        response_status: 200,
+        response_content_type: "application/json; charset=utf-8".to_string(),
+        response_body_raw: r#"{"errno":0,"data":{"token":"tok-999"}}"#.to_string(),
+        response_body_json: Some(serde_json::json!({"errno": 0, "data": {"token": "tok-999"}})),
+        ..Default::default()
+    };
+
+    execute_js(
+        r#"
+        const hash = crypto.sha256().updateWithText(request.body.tryGetSubstituted()).digest().toHex();
+        request.variables.set("hash", hash);
+        const sig = crypto.hmac.sha256().withTextSecret("secret").updateWithText("hello").digest().toHex();
+        request.variables.set("sig", sig);
+        client.global.set("tok", response.body.data.token);
+        client.test("Status is 200", () => {
+            client.assert(response.status === 200, "not 200");
+            client.assert(response.contentType.mimeType === "application/json", "not json");
+        });
+        const errno = jsonPath(response.body, "$.errno");
+        console.log("errno:", errno);
+        "#,
+        &mut ctx,
+    );
+
+    assert_eq!(ctx.request_vars.get("hash").unwrap().len(), 64);
+    assert_eq!(ctx.request_vars.get("sig").unwrap().len(), 64);
+    assert_eq!(ctx.global_vars.get("tok").map(String::as_str), Some("tok-999"));
+    assert_eq!(ctx.tests.len(), 1);
+    assert!(ctx.tests[0].passed);
+    assert_eq!(ctx.logs, vec!["errno: 0"]);
+
+    assert_eq!(
+        eval_json_path(&serde_json::json!({"a":{"b":[10,20]}}), "$.a.b[1]"),
+        serde_json::json!(20)
+    );
+    assert_eq!(
+        eval_simple_xpath("<slideshow><slide><title>Wake up</title></slide></slideshow>", "/slideshow/slide/title"),
+        "Wake up"
+    );
+}
+
+#[test]
+fn curl_round_trip_conversion() {
+    let http = curl_to_http(
+        r#"curl -X POST 'https://api.example.com/items' -H 'Content-Type: application/json' -d '{"a":1}'"#,
+    )
+    .unwrap();
+    assert!(http.contains("POST https://api.example.com/items"));
+    assert!(http.contains("Content-Type: application/json"));
+    assert!(http.contains(r#"{"a":1}"#));
+
+    let doc = parse_http_document(&http);
+    let req = &doc.requests[0];
+    let hdrs: Vec<_> = req.headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect();
+    let curl = request_to_curl(req, &req.url, &hdrs, req.body.as_deref());
+    assert!(curl.contains("-X POST"));
+    assert!(curl.contains("https://api.example.com/items"));
+}
+
+#[test]
+fn spring_scanner_indexes_controllers_and_beans_for_navigation() {
+    let mut index = ProjectApiIndex::default();
+    let controller = r#"
+package com.example.web;
+
+@RestController
+@RequestMapping("/api/orders")
+public class OrderController {
+    /** Create a new order */
+    @PostMapping("/create")
+    public OrderResp createOrder(@RequestBody CreateOrderReq req) {
+        return null;
+    }
+}
+"#;
+    let dto = r#"
+package com.example.web;
+
+public class CreateOrderReq {
+    /** Customer order number */
+    private String orderNo;
+    private Long amount;
+}
+"#;
+    scan_source_file("/proj/OrderController.java", controller, &mut index);
+    scan_source_file("/proj/CreateOrderReq.java", dto, &mut index);
+
+    assert_eq!(index.endpoints.len(), 1);
+    let ep = match_endpoint(&index, "POST", "http://localhost:8080/api/orders/create").unwrap();
+    assert_eq!(ep.method_name, "createOrder");
+    assert_eq!(ep.request_body_type.as_deref(), Some("CreateOrderReq"));
+
+    let generated = generate_http_for_endpoint(ep, &index);
+    assert!(generated.contains("POST http://localhost:8080/api/orders/create"));
+    assert!(generated.contains("\"orderNo\": \"\""));
+
+    // Verify plugin providers: definition, hover, completion, gutter actions
+    let mut plugin = HttpClientPlugin::default();
+    plugin.api_index = index;
+    let http_doc = Document {
+        path: "/proj/test.http".into(),
+        language: "http".into(),
+        version: 1,
+        text: "POST http://localhost:8080/api/orders/create\nContent-Type: application/json\n\n{\n  \"orderNo\": \"123\"\n}\n".into(),
+    };
+    // URL -> Controller method definition
+    let defs = plugin.definition(&http_doc, Position::new(0, 12));
+    assert_eq!(defs.len(), 1);
+    assert_eq!(defs[0].path, "/proj/OrderController.java");
+
+    // JSON key -> DTO field definition & hover
+    let field_defs = plugin.definition(&http_doc, Position::new(4, 5));
+    assert_eq!(field_defs.len(), 1);
+    assert_eq!(field_defs[0].path, "/proj/CreateOrderReq.java");
+
+    let field_hover = plugin.hover(&http_doc, Position::new(4, 5)).unwrap();
+    assert!(field_hover.markdown.contains("CreateOrderReq.orderNo"));
+    assert!(field_hover.markdown.contains("Customer order number"));
+
+    // Plain HTTP request emits our distinct custom blue HTTP gutter icon
+    let plain_gutters = plugin.gutter_actions(&http_doc);
+    assert_eq!(plain_gutters.len(), 1);
+    assert_eq!(plain_gutters[0].icon.as_deref(), Some("icons/run-http.svg"));
+
+    // Mixed DUBBO + HTTP file emits distinct icons for DUBBO and HTTP
+    let mixed_doc = Document {
+        path: "/proj/mixed.http".into(),
+        language: "http".into(),
+        version: 1,
+        text: "### pdf\nDUBBO dubbo://127.0.0.1:20880\nInterface-Name: com.example.Demo\nMethod: run\n\n### http\nGET https://example.com/api\n".into(),
+    };
+    let mixed_gutters = plugin.gutter_actions(&mixed_doc);
+    assert_eq!(mixed_gutters.len(), 2);
+    assert_eq!(mixed_gutters[0].icon.as_deref(), Some("icons/run-dubbo.svg"));
+    assert_eq!(mixed_gutters[1].icon.as_deref(), Some("icons/run-http.svg"));
+}
+
+#[test]
+fn mock_host_executes_http_request_and_search_everywhere() {
+    let mock = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "storage",
+        "net:example.com",
+    ]);
+    mock.open_editor(
+        "/project/demo.http",
+        "http",
+        "### Ping\nGET https://example.com/ping\nAccept: application/json\n\n> {%\n  client.global.set('seen', response.body.msg);\n%}\n",
+        &[(1, 0, 1, 0)],
+    );
+    mock.on_fetch(|req| {
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.url, "https://example.com/ping");
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("Set-Cookie".into(), "sid=abc; Path=/".into()),
+            ],
+            body: br#"{"msg":"pong"}"#.to_vec(),
+        })
+    });
+
+    let mut plugin = HttpClientPlugin::default();
+    let inv = mock.invocation();
+    plugin.run_command("run-request", &inv, Some("0")).unwrap();
+
+    let resp = plugin.latest_response.as_ref().unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(plugin.global_vars.get("seen").map(String::as_str), Some("pong"));
+    assert_eq!(plugin.cookie_jar.entries.len(), 1);
+    assert_eq!(plugin.cookie_jar.entries[0].name, "sid");
+
+    // Search Everywhere custom category
+    let page = plugin.search("spring-apis", "", 10, &inv).unwrap();
+    assert_eq!(page.items.len(), 0);
+}
+
+#[test]
+fn dynamic_env_switching_changes_actual_request_url_and_rerun() {
+    use openidea_plugin::views::{ViewEvent, Views};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let mock = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "storage",
+        "net:zlpt-fat.jztweb.com",
+        "net:zlpt-pre.jztweb.com",
+        "net:zlpt-dev.jztweb.com",
+    ]);
+    mock.add_file(
+        "http-client.env.json",
+        r#"{
+            "fat": { "CAAUTH_WEB_HOST": "https://zlpt-fat.jztweb.com", "TOKEN": "tok-fat" },
+            "pre": { "CAAUTH_WEB_HOST": "https://zlpt-pre.jztweb.com", "TOKEN": "tok-pre" },
+            "dev": { "CAAUTH_WEB_HOST": "https://zlpt-dev.jztweb.com", "TOKEN": "tok-dev" }
+        }"#,
+    );
+    mock.open_editor(
+        "/project/ocr.http",
+        "http",
+        "### OCR\nPOST {{CAAUTH_WEB_HOST}}/api/ocr\nzhcaitoken: {{TOKEN}}\n\n{}\n",
+        &[(1, 0, 1, 0)],
+    );
+
+    let seen_urls: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen_clone = Rc::clone(&seen_urls);
+    mock.on_fetch(move |req| {
+        let tok = req
+            .headers
+            .iter()
+            .find(|(k, _)| k == "zhcaitoken")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        seen_clone.borrow_mut().push((req.url.clone(), tok));
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: br#"{"code":200}"#.to_vec(),
+        })
+    });
+
+    let mut plugin = HttpClientPlugin::default();
+    let inv = mock.invocation();
+
+    // 1. Switch to fat and run
+    plugin.run_command("switch-env", &inv, Some("fat")).unwrap();
+    assert_eq!(plugin.active_env.as_deref(), Some("fat"));
+    plugin.run_command("run-request", &inv, Some("0")).unwrap();
+    let first_id = plugin.latest_response.as_ref().unwrap().id.clone();
+
+    // 2. Switch to pre via WebView popover message, clear in-memory executed_specs (simulate reload),
+    //    and rerun the selected history item -> MUST hit zlpt-pre with tok-pre!
+    plugin
+        .handle("http-client", ViewEvent::Message(r#"{"op":"switch-env","env":"pre"}"#.into()), &inv)
+        .unwrap();
+    assert_eq!(plugin.active_env.as_deref(), Some("pre"));
+    plugin.executed_specs.clear();
+    plugin
+        .handle(
+            "http-client",
+            ViewEvent::Message(format!(r#"{{"op":"rerun-latest","id":"{first_id}"}}"#)),
+            &inv,
+        )
+        .unwrap();
+
+    // 3. Switch to dev via command -> MUST sync active_env AND hit zlpt-dev!
+    plugin.run_command("switch-env", &inv, Some("dev")).unwrap();
+    assert_eq!(plugin.active_env.as_deref(), Some("dev"));
+    #[cfg(feature = "native-env-sync")]
+    assert_eq!(
+        openidea_plugin::host::http_environment(Some("/project/ocr.http")).as_deref(),
+        Some("dev")
+    );
+    plugin.run_command("run-request", &inv, Some("0")).unwrap();
+
+    // 4. Native OpenIDEA `.http` toolbar fires `http-environment-changed` -> MUST sync plugin to `fat`!
+    plugin.handle_events(
+        &[openidea_plugin::Event::Other {
+            kind: "http-environment-changed".into(),
+            data: r#"{"path":"/project/ocr.http","environment":"fat"}"#.into(),
+        }],
+        &inv,
+    );
+    assert_eq!(plugin.active_env.as_deref(), Some("fat"));
+
+    let calls = seen_urls.borrow();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0], ("https://zlpt-fat.jztweb.com/api/ocr".into(), "tok-fat".into()));
+    assert_eq!(calls[1], ("https://zlpt-pre.jztweb.com/api/ocr".into(), "tok-pre".into()));
+    assert_eq!(calls[2], ("https://zlpt-dev.jztweb.com/api/ocr".into(), "tok-dev".into()));
+}

@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>HTTP Client Editor</title>
+<style>
+  :root {
+    --bg: var(--bg-editor, #1e1f22);
+    --bg-bar: var(--bg-surface, #2b2d30);
+    --bg-gutter: var(--bg-gutter, #1e1f22);
+    --fg: var(--fg-primary, #bcbec4);
+    --fg-muted: var(--fg-secondary, #6f737a);
+    --border: var(--border-subtle, #393b40);
+    --accent: var(--accent-primary, #3574f0);
+    --green: #57965c;
+    --red: #e05d5d;
+    --line-h: 21px;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--bg); color: var(--fg);
+    font-family: var(--font-sans); font-size: 12px;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .toolbar {
+    display: flex; align-items: center; gap: 6px;
+    padding: 5px 10px; background: var(--bg-bar);
+    border-bottom: 1px solid var(--border); flex-shrink: 0;
+  }
+  .icon-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    height: 24px; padding: 0 7px; border-radius: 4px; border: 1px solid transparent;
+    background: transparent; color: var(--fg); cursor: pointer; font-size: 12px;
+  }
+  .icon-btn:hover { background: rgba(255,255,255,0.08); border-color: var(--border); }
+  .icon-btn.play { color: var(--green); }
+  .icon-btn.stop { color: var(--red); }
+  .sep { width: 1px; height: 16px; background: var(--border); margin: 0 2px; }
+  .env-label { color: var(--fg-muted); font-size: 12px; margin-left: 2px; }
+  select {
+    height: 24px; background: var(--bg); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 4px;
+    padding: 0 8px; font-size: 12px; min-width: 96px; outline: none;
+  }
+  select:focus { border-color: var(--accent); }
+  .spacer { flex: 1; }
+  .status-hint { color: var(--fg-muted); font-size: 11px; }
+
+  .editor-wrap {
+    position: relative; flex: 1; display: flex; overflow: hidden;
+    background: var(--bg);
+  }
+  .gutter {
+    width: 58px; flex-shrink: 0; overflow: hidden;
+    background: var(--bg-gutter); border-right: 1px solid var(--border);
+    padding: 8px 0; user-select: none; font-family: var(--font-mono); font-size: 12.5px;
+  }
+  .g-row {
+    height: var(--line-h); line-height: var(--line-h);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 6px 0 8px; color: var(--fg-muted);
+  }
+  .g-num { font-size: 11.5px; text-align: right; min-width: 24px; }
+  .g-run {
+    width: 18px; height: 18px; border: none; background: transparent;
+    color: var(--green); cursor: pointer; border-radius: 3px;
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 0; font-size: 11px; line-height: 1;
+  }
+  .g-run:hover { background: rgba(87,150,92,0.22); }
+  .g-run.dubbo { color: #56a8f5; }
+  .g-run.ws { color: #cf8e6d; }
+  .g-run.mock { color: #c77dbb; }
+
+  .code-stage {
+    position: relative; flex: 1; overflow: auto;
+  }
+  .highlight-layer, .code-input {
+    margin: 0; padding: 8px 14px;
+    font-family: var(--font-mono); font-size: 13px;
+    line-height: var(--line-h); tab-size: 2;
+    white-space: pre; word-wrap: normal; overflow-wrap: normal;
+    min-width: 100%; min-height: 100%;
+  }
+  .highlight-layer {
+    position: absolute; top: 0; left: 0; right: 0; pointer-events: none;
+    color: var(--fg);
+  }
+  .code-input {
+    position: relative; width: 100%; height: 100%;
+    background: transparent; color: transparent; caret-color: var(--fg);
+    border: none; outline: none; resize: none; overflow: hidden;
+  }
+  .tok-sep { color: #7a7e85; font-weight: 600; }
+  .tok-comment { color: #7a7e85; font-style: italic; }
+  .tok-method { color: #cf8e6d; font-weight: 700; }
+  .tok-method-dubbo { color: #56a8f5; font-weight: 700; }
+  .tok-method-ws { color: #c77dbb; font-weight: 700; }
+  .tok-url { color: #56a8f5; text-decoration: underline; text-decoration-color: rgba(86,168,245,0.35); }
+  .tok-var { color: #b3ae60; background: rgba(179,174,96,0.12); border-radius: 2px; }
+  .tok-hdr-key { color: #9876aa; }
+  .tok-hdr-val { color: #6aab73; }
+  .tok-json-key { color: #c77dbb; }
+  .tok-json-str { color: #6aab73; }
+  .tok-json-num { color: #2aacb8; }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <button class="icon-btn play" id="btn-run" title="运行光标所在请求 (Ctrl+Alt+R / ⌘⌥R)">▶</button>
+    <button class="icon-btn play" id="btn-run-all" title="运行当前文件全部请求">⏩</button>
+    <button class="icon-btn stop" id="btn-stop" title="停止当前 WebSocket / Mock 服务">■</button>
+    <span class="sep"></span>
+    <span class="env-label">运行环境</span>
+    <select id="env-select" title="切换运行环境"><option value="">无环境</option></select>
+    <button class="icon-btn" id="btn-refresh-env" title="刷新环境变量">↻</button>
+    <button class="icon-btn" id="btn-add-env" title="新建 / 打开环境文件 (http-client.env.json)">+</button>
+    <span class="sep"></span>
+    <button class="icon-btn" id="btn-copy-curl" title="复制为 cURL 命令">📋 cURL</button>
+    <button class="icon-btn" id="btn-import-curl" title="从剪贴板导入 cURL">📥 导入</button>
+    <span class="spacer"></span>
+    <span class="status-hint" id="status-hint">就绪</span>
+  </div>
+
+  <div class="editor-wrap">
+    <div class="gutter" id="gutter"></div>
+    <div class="code-stage" id="code-stage">
+      <div class="highlight-layer" id="highlight-layer" aria-hidden="true"></div>
+      <textarea class="code-input" id="code-input" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+    </div>
+  </div>
+
+<script>
+  const METHODS = new Set([
+    'GET','POST','PUT','DELETE','PATCH','HEAD','OPTIONS','TRACE','CONNECT',
+    'WEBSOCKET','DUBBO','MOCK_SERVER','MOCK_WS','MOCK_DUBBO','MOCK_FTP','MOCK_SFTP','run'
+  ]);
+
+  let docVersion = 0;
+  let docText = '';
+  let docName = '';
+  let editTimer = null;
+  let pluginState = { activeEnv: '', envNames: [], envVars: {} };
+
+  const input = document.getElementById('code-input');
+  const hl = document.getElementById('highlight-layer');
+  const gutter = document.getElementById('gutter');
+  const stage = document.getElementById('code-stage');
+  const envSelect = document.getElementById('env-select');
+  const statusHint = document.getElementById('status-hint');
+
+  function post(msg) {
+    if (window.openidea && window.openidea.postMessage) {
+      window.openidea.postMessage(JSON.stringify(msg));
+    }
+  }
+
+  function esc(s) {
+    return s.replace(/[&<>]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;' }[c]));
+  }
+
+  function detectRequests(text) {
+    const lines = text.split('\n');
+    const reqs = new Map(); // lineIdx -> { reqIndex, method }
+    let idx = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const t = lines[i].trim();
+      if (!t || t.startsWith('#') || t.startsWith('//') || t.startsWith('@')) continue;
+      const first = t.split(/\s+/)[0];
+      if (METHODS.has(first)) {
+        reqs.set(i, { reqIndex: idx++, method: first });
+      }
+    }
+    return reqs;
+  }
+
+  function highlightVars(escaped) {
+    return escaped.replace(/\{\{[^}]+\}\}/g, m => `<span class="tok-var">${m}</span>`);
+  }
+
+  function highlightLine(line) {
+    const t = line.trim();
+    if (t.startsWith('###')) return `<span class="tok-sep">${esc(line)}</span>`;
+    if (t.startsWith('#') || t.startsWith('//')) return `<span class="tok-comment">${esc(line)}</span>`;
+    if (t.startsWith('@')) return highlightVars(`<span class="tok-hdr-key">${esc(line)}</span>`);
+
+    const mMatch = line.match(/^(\s*)(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE|CONNECT|WEBSOCKET|DUBBO|MOCK_SERVER|MOCK_WS|MOCK_DUBBO|MOCK_FTP|MOCK_SFTP|run)(\s+)(.*)$/);
+    if (mMatch) {
+      const [, sp, method, sp2, rest] = mMatch;
+      const cls = method === 'DUBBO' || method === 'MOCK_DUBBO' ? 'tok-method-dubbo'
+        : (method === 'WEBSOCKET' || method === 'MOCK_WS') ? 'tok-method-ws' : 'tok-method';
+      return `${sp}<span class="${cls}">${method}</span>${sp2}<span class="tok-url">${highlightVars(esc(rest))}</span>`;
+    }
+
+    const hMatch = line.match(/^([A-Za-z0-9_-]+)(\s*:\s*)(.*)$/);
+    if (hMatch && !t.startsWith('"')) {
+      return `<span class="tok-hdr-key">${esc(hMatch[1])}</span>${esc(hMatch[2])}<span class="tok-hdr-val">${highlightVars(esc(hMatch[3]))}</span>`;
+    }
+
+    // JSON-like lines
+    let out = esc(line);
+    out = out.replace(/(&quot;[^&]*?&quot;)(\s*:)/g, '<span class="tok-json-key">$1</span>$2');
+    out = out.replace(/"([^"]*)"(\s*:)/g, '<span class="tok-json-key">"$1"</span>$2');
+    out = out.replace(/(:\s*)("[^"]*")/g, '$1<span class="tok-json-str">$2</span>');
+    out = out.replace(/(:\s*)(-?\d+(?:\.\d+)?)/g, '$1<span class="tok-json-num">$2</span>');
+    return highlightVars(out);
+  }
+
+  function renderEditor() {
+    const lines = docText.split('\n');
+    const reqs = detectRequests(docText);
+
+    // Resize textarea height & width to fit content
+    const maxCols = lines.reduce((m, l) => Math.max(m, l.length), 60);
+    input.style.height = Math.max(stage.clientHeight, lines.length * 21 + 40) + 'px';
+    input.style.width = Math.max(stage.clientWidth, maxCols * 8.2 + 60) + 'px';
+
+    hl.innerHTML = lines.map(highlightLine).join('\n') + '\n';
+
+    let gHtml = '';
+    for (let i = 0; i < lines.length; i++) {
+      const req = reqs.get(i);
+      let btn = '<span></span>';
+      if (req) {
+        const kindCls = req.method === 'DUBBO' ? 'dubbo'
+          : req.method === 'WEBSOCKET' ? 'ws'
+          : req.method.startsWith('MOCK_') ? 'mock' : '';
+        btn = `<button class="g-run ${kindCls}" data-req="${req.reqIndex}" title="运行 ${req.method} 请求">▶</button>`;
+      }
+      gHtml += `<div class="g-row"><span class="g-num">${i + 1}</span>${btn}</div>`;
+    }
+    gutter.innerHTML = gHtml;
+  }
+
+  function cursorLine() {
+    const pos = input.selectionStart || 0;
+    return docText.slice(0, pos).split('\n').length - 1;
+  }
+
+  function findRequestIndexAtCursor() {
+    const line = cursorLine();
+    const reqs = detectRequests(docText);
+    let chosen = 0;
+    for (const [l, info] of reqs.entries()) {
+      if (l <= line) chosen = info.reqIndex;
+    }
+    return chosen;
+  }
+
+  function syncToHost() {
+    if (!window.openidea || !window.openidea.document) return;
+    window.openidea.document.replace(docVersion, docText).then(res => {
+      if (res && typeof res.version === 'number') docVersion = res.version;
+    }).catch(() => {});
+  }
+
+  input.addEventListener('input', () => {
+    docText = input.value;
+    renderEditor();
+    clearTimeout(editTimer);
+    editTimer = setTimeout(syncToHost, 120);
+  });
+
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const s = input.selectionStart, end = input.selectionEnd;
+      docText = docText.slice(0, s) + '  ' + docText.slice(end);
+      input.value = docText;
+      input.selectionStart = input.selectionEnd = s + 2;
+      renderEditor();
+      syncToHost();
+    }
+    if ((e.metaKey || e.ctrlKey) && e.altKey && e.key.toLowerCase() === 'r') {
+      e.preventDefault();
+      runByIndex(findRequestIndexAtCursor());
+    }
+  });
+
+  stage.addEventListener('scroll', () => {
+    gutter.scrollTop = stage.scrollTop;
+  });
+
+  gutter.addEventListener('click', e => {
+    const btn = e.target.closest('.g-run');
+    if (!btn) return;
+    const reqIdx = Number(btn.dataset.req);
+    runByIndex(reqIdx);
+  });
+
+  function runByIndex(reqIdx) {
+    statusHint.textContent = '执行中…';
+    post({ op: 'editor-run-request', index: reqIdx, text: docText, name: docName });
+  }
+
+  document.getElementById('btn-run').onclick = () => runByIndex(findRequestIndexAtCursor());
+  document.getElementById('btn-run-all').onclick = () => {
+    statusHint.textContent = '批量执行中…';
+    post({ op: 'editor-run-all', text: docText, name: docName });
+  };
+  document.getElementById('btn-stop').onclick = () => post({ op: 'editor-stop' });
+  envSelect.onchange = e => {
+    post({ op: 'switch-env', env: e.target.value });
+    statusHint.textContent = e.target.value ? `环境: ${e.target.value}` : '无环境';
+  };
+  document.getElementById('btn-refresh-env').onclick = () => {
+    post({ op: 'refresh-env' });
+    statusHint.textContent = '环境已刷新';
+  };
+  document.getElementById('btn-add-env').onclick = () => post({ op: 'create-env-file' });
+  document.getElementById('btn-copy-curl').onclick = () => {
+    post({ op: 'editor-copy-curl', index: findRequestIndexAtCursor(), text: docText });
+    statusHint.textContent = '已复制 cURL';
+  };
+  document.getElementById('btn-import-curl').onclick = () => post({ op: 'editor-import-curl' });
+
+  function renderEnvSelect() {
+    const names = pluginState.envNames || [];
+    const cur = pluginState.activeEnv || '';
+    const opts = ['<option value="">无环境</option>'].concat(
+      names.map(n => `<option value="${esc(n)}" ${cur === n ? 'selected' : ''}>${esc(n)}</option>`)
+    );
+    envSelect.innerHTML = opts.join('');
+    if (cur) statusHint.textContent = `环境: ${cur}`;
+  }
+
+  async function init() {
+    if (window.openidea && window.openidea.document) {
+      const d = await window.openidea.document.get();
+      docVersion = d.version || 0;
+      docText = d.text || '';
+      docName = d.name || '';
+      input.value = docText;
+      renderEditor();
+
+      window.openidea.document.onChange(change => {
+        if (change.version !== docVersion || change.text !== docText) {
+          docVersion = change.version;
+          docText = change.text || '';
+          const s = input.selectionStart, e = input.selectionEnd;
+          input.value = docText;
+          input.selectionStart = Math.min(s, docText.length);
+          input.selectionEnd = Math.min(e, docText.length);
+          renderEditor();
+        }
+      });
+    }
+    if (window.openidea && window.openidea.onMessage) {
+      window.openidea.onMessage(raw => {
+        try {
+          const msg = JSON.parse(raw);
+          if (msg.type === 'state') {
+            pluginState = msg;
+            renderEnvSelect();
+            if (msg.latestResponse) {
+              const r = msg.latestResponse;
+              statusHint.textContent = r.error ? '执行失败' : `${r.status} (${r.elapsed_ms} ms)`;
+            }
+          } else if (msg.type === 'insert-text' && msg.text) {
+            const pos = input.selectionStart || docText.length;
+            docText = docText.slice(0, pos) + '\n' + msg.text + '\n' + docText.slice(pos);
+            input.value = docText;
+            renderEditor();
+            syncToHost();
+          }
+        } catch {}
+      });
+    }
+    post({ op: 'editor-ready', name: docName });
+  }
+
+  init();
+</script>
+</body>
+</html>

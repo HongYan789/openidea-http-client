@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>HTTP Client</title>
+<style>
+  :root {
+    --bg: var(--bg-panel, #1e1f22);
+    --bg-elev: var(--bg-surface, #2b2d30);
+    --bg-sel: rgba(53, 116, 240, 0.24);
+    --fg: var(--fg-primary, #dfe1e5);
+    --fg-muted: var(--fg-secondary, #8c919b);
+    --border: var(--border-subtle, #393b40);
+    --accent: var(--accent-primary, #3574f0);
+    --ok: #57965c;
+    --err: #e05d5d;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: var(--bg); color: var(--fg);
+    font-family: var(--font-sans); font-size: 12px;
+    display: flex; overflow: hidden;
+  }
+
+  /* Left Services Tree (matching jufeng98/HttpClient) */
+  .sidebar {
+    width: 240px; min-width: 140px; max-width: 55vw;
+    background: var(--bg);
+    display: flex; flex-direction: column; flex-shrink: 0;
+    min-height: 0; overflow: hidden;
+  }
+  .resizer {
+    width: 5px; cursor: col-resize; flex-shrink: 0;
+    background: var(--border); position: relative;
+    transition: background 0.12s;
+  }
+  .resizer:hover, .resizer.dragging { background: var(--accent); }
+  .env-sel {
+    height: 22px; background: var(--bg); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 4px;
+    padding: 0 6px; font-size: 11.5px; outline: none;
+  }
+  .env-sel:focus { border-color: var(--accent); }
+  .sidebar-hdr {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 5px 8px; border-bottom: 1px solid var(--border);
+    background: var(--bg-elev); color: var(--fg-muted); font-weight: 600;
+  }
+  .tree-list { flex: 1; overflow: auto; padding: 4px 0; }
+  .tree-root {
+    padding: 4px 8px; font-weight: 600; color: var(--fg);
+    display: flex; align-items: center; gap: 5px;
+  }
+  .tree-item {
+    display: flex; align-items: center; gap: 6px;
+    padding: 5px 8px 5px 20px; cursor: pointer;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    border-left: 2px solid transparent;
+  }
+  .tree-item:hover { background: rgba(255,255,255,0.05); }
+  .tree-item.active { background: var(--bg-sel); border-left-color: var(--accent); }
+  .m-tag {
+    font-family: var(--font-mono); font-size: 10px; font-weight: 700;
+    padding: 1px 4px; border-radius: 3px; flex-shrink: 0;
+  }
+  .m-GET { color: #57965c; background: rgba(87,150,92,0.16); }
+  .m-POST { color: #d9a343; background: rgba(217,163,67,0.16); }
+  .m-PUT { color: #56a8f5; background: rgba(86,168,245,0.16); }
+  .m-DELETE { color: #e05d5d; background: rgba(224,93,93,0.16); }
+  .m-DUBBO { color: #56a8f5; background: rgba(86,168,245,0.2); }
+  .m-WS { color: #c77dbb; background: rgba(199,125,187,0.2); }
+  .m-MOCK { color: #6aab73; background: rgba(106,171,115,0.2); }
+  .item-title { overflow: hidden; text-overflow: ellipsis; flex: 1; }
+  .item-status { font-size: 11px; flex-shrink: 0; }
+  .st-ok { color: #56a8f5; }
+  .st-err { color: var(--err); }
+
+  /* Right Main Area */
+  .right-area {
+    flex: 1 1 0%; min-width: 0; width: 100%;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .action-bar {
+    display: flex; align-items: center; gap: 6px;
+    padding: 4px 10px; background: var(--bg-elev);
+    border-bottom: 1px solid var(--border); flex-shrink: 0;
+  }
+  .tbtn {
+    display: inline-flex; align-items: center; gap: 4px;
+    height: 22px; padding: 0 7px; border-radius: 4px;
+    border: 1px solid transparent; background: transparent;
+    color: var(--fg); cursor: pointer; font-size: 11.5px;
+  }
+  .tbtn:hover { background: rgba(255,255,255,0.08); border-color: var(--border); }
+  .tbtn.play { color: var(--ok); }
+  .tbtn.stop { color: var(--err); }
+  .spacer { flex: 1; }
+
+  /* Dual Pane: Left = Request, Right = Response (shared unified styles for HTTP/Dubbo/WS/Mock) */
+  .split-panes {
+    flex: 1 1 0%; min-width: 0; min-height: 0; width: 100%;
+    display: flex; overflow: hidden;
+  }
+  .pane {
+    flex: 1 1 0%; min-width: 120px; min-height: 0;
+    display: flex; overflow: hidden;
+    background: var(--bg);
+  }
+  .pane-body {
+    flex: 1 1 0%; min-width: 0; overflow: auto; padding: 6px 0;
+    font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5;
+  }
+  .pane-body.wrap .code-line-txt { white-space: pre-wrap; word-break: break-all; }
+  .pane-tools {
+    width: 26px; flex-shrink: 0; border-left: 1px solid var(--border);
+    background: var(--bg-elev); display: flex; flex-direction: column;
+    align-items: center; padding: 4px 0; gap: 4px;
+  }
+  .mini-btn {
+    width: 20px; height: 20px; border: none; border-radius: 3px;
+    background: transparent; color: var(--fg-muted); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 12px;
+  }
+  .mini-btn:hover, .mini-btn.active { background: rgba(255,255,255,0.1); color: var(--fg); }
+
+  /* Code lines with line numbers */
+  .code-line { display: flex; padding: 0 10px 0 0; }
+  .code-ln {
+    width: 34px; text-align: right; padding-right: 10px;
+    color: var(--fg-muted); user-select: none; flex-shrink: 0; font-size: 11px;
+  }
+  .code-line-txt { white-space: pre; flex: 1; }
+  .c-comment { color: #7a7e85; font-style: italic; }
+  .c-sep { color: #7a7e85; font-weight: 600; }
+  .c-method { color: #cf8e6d; font-weight: 700; }
+  .c-url { color: #56a8f5; }
+  .c-fold {
+    display: inline-block; padding: 0 6px; border-radius: 3px;
+    background: rgba(106,171,115,0.16); color: #82d188; cursor: pointer;
+  }
+  .c-fold:hover { background: rgba(106,171,115,0.28); }
+  .c-hdr-k { color: #9876aa; }
+  .c-hdr-v { color: #6aab73; }
+  .c-json-k { color: #c77dbb; }
+  .c-json-s { color: #6aab73; }
+  .c-json-n { color: #2aacb8; }
+  .c-err { color: var(--err); }
+  .c-ok { color: #82d188; }
+
+  .preview-box { padding: 10px; height: 100%; overflow: auto; }
+  .preview-frame { width: 100%; height: 100%; min-height: 260px; border: 1px solid var(--border); background: #fff; border-radius: 4px; }
+  .preview-img { max-width: 100%; border: 1px solid var(--border); border-radius: 4px; }
+
+  .ws-compose {
+    display: flex; flex-direction: column; height: 100%; padding: 8px; gap: 8px;
+  }
+  .ws-compose textarea {
+    flex: 1; background: var(--bg-elev); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 4px;
+    padding: 8px; font-family: var(--font-mono); font-size: 12.5px; resize: none;
+  }
+  .empty { color: var(--fg-muted); padding: 28px 16px; text-align: center; }
+
+  /* Compact Cookies drawer (hidden unless toggled) */
+  .drawer {
+    position: fixed; right: 12px; top: 34px; width: 420px; max-height: 70vh;
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 6px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45); display: none; flex-direction: column; z-index: 20;
+  }
+  .drawer.open { display: flex; }
+  .drawer-hdr { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--border); font-weight: 600; }
+  .drawer-body { overflow: auto; padding: 6px 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 11.5px; font-family: var(--font-mono); }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border); word-break: break-all; }
+</style>
+</head>
+<body>
+  <!-- Left: Services Request List -->
+  <div class="sidebar" id="sidebar">
+    <div class="sidebar-hdr">
+      <span>Services · HttpClient</span>
+      <button class="mini-btn" id="btn-clear-all" title="清空列表">🗑</button>
+    </div>
+    <div class="tree-list" id="tree-list"></div>
+  </div>
+  <div class="resizer" id="resizer-sidebar" title="左右拖拽调整列表宽度"></div>
+
+  <!-- Right: Toolbar + Request(Left) / Response(Right) -->
+  <div class="right-area">
+    <div class="action-bar">
+      <button class="tbtn play" id="btn-rerun" title="重新运行当前选中的请求（未选中时运行最近一次请求）">▶ 重新运行</button>
+      <button class="tbtn stop" id="btn-stop" title="停止 WebSocket / Mock 服务">■ 停止</button>
+      <span class="spacer"></span>
+      <button class="tbtn" id="btn-env-pill" title="点击快速切换运行环境 (⌘⌥E)">🌐 <span id="env-pill-text">环境</span></button>
+      <button class="tbtn" id="btn-cookies-toggle" title="查看/清理 Cookie">🍪 Cookies (<span id="cookie-count">0</span>)</button>
+    </div>
+
+    <div class="split-panes" id="split-panes">
+      <!-- Request Pane (Left) -->
+      <div class="pane" id="pane-left">
+        <div class="pane-body" id="req-pane"><div class="empty">点击左侧请求或 .http 文件中的 ▶ 运行</div></div>
+        <div class="pane-tools">
+          <button class="mini-btn" id="req-fold-btn" title="展开/折叠请求头">👁</button>
+          <button class="mini-btn" id="req-wrap-btn" title="自动换行">↩</button>
+          <button class="mini-btn" id="req-top-btn" title="滚动到顶部">⤒</button>
+          <button class="mini-btn" id="req-bot-btn" title="滚动到底部">⤓</button>
+          <button class="mini-btn" id="req-copy-btn" title="复制请求内容">📋</button>
+        </div>
+      </div>
+      <div class="resizer" id="resizer-panes" title="左右拖拽调整请求/响应宽度"></div>
+
+      <!-- Response Pane (Right) -->
+      <div class="pane" id="pane-right">
+        <div class="pane-body" id="resp-pane"><div class="empty">等待响应结果…</div></div>
+        <div class="pane-tools">
+          <button class="mini-btn" id="resp-fold-btn" title="展开/折叠响应头">👁</button>
+          <button class="mini-btn" id="resp-wrap-btn" title="自动换行">↩</button>
+          <button class="mini-btn" id="resp-top-btn" title="滚动到顶部">⤒</button>
+          <button class="mini-btn" id="resp-bot-btn" title="滚动到底部">⤓</button>
+          <button class="mini-btn" id="resp-copy-btn" title="复制响应内容">📋</button>
+          <button class="mini-btn" id="resp-preview-btn" title="切换图片 / HTML / PDF 预览">🖼</button>
+          <button class="mini-btn" id="resp-save-btn" title="保存响应到文件">💾</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Lightweight Env Popover -->
+  <div class="drawer" id="env-drawer" style="width:220px; right:105px;">
+    <div class="drawer-hdr">
+      <span>切换运行环境</span>
+      <button class="tbtn" id="btn-refresh-env-pop" title="刷新环境变量">↻</button>
+    </div>
+    <div class="drawer-body" id="env-popover-body" style="padding:4px 0;"></div>
+  </div>
+
+  <!-- Lightweight Cookies Drawer -->
+  <div class="drawer" id="cookies-drawer">
+    <div class="drawer-hdr">
+      <span>本地 Cookies</span>
+      <div>
+        <button class="tbtn stop" id="btn-clear-cookies">清空</button>
+        <button class="tbtn" id="btn-close-cookies">✕</button>
+      </div>
+    </div>
+    <div class="drawer-body" id="cookies-body"></div>
+  </div>
+
+<script>
+  let state = { latestResponse: null, history: [], cookies: [], ws: {}, mocks: [], activeEnv: '' };
+  let selectedKind = 'http'; // 'http' | 'ws' | 'mock'
+  let selectedId = null;
+  let reqHeadersOpen = false;
+  let respHeadersOpen = false;
+  let previewMode = false;
+
+  function post(msg) {
+    if (window.openidea && window.openidea.postMessage) {
+      window.openidea.postMessage(JSON.stringify(msg));
+    }
+  }
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+  }
+
+  function fmtSize(n) {
+    if (!n || n < 1024) return `${n || 0} B`;
+    return `${(n / 1024).toFixed(2)} KB`;
+  }
+
+  function highlightJsonLine(line) {
+    let s = esc(line);
+    s = s.replace(/(&quot;[^&]*?&quot;)(\s*:)/g, '<span class="c-json-k">$1</span>$2');
+    s = s.replace(/(:\s*)(&quot;[^&]*?&quot;)/g, '$1<span class="c-json-s">$2</span>');
+    s = s.replace(/(:\s*)(-?\d+(?:\.\d+)?|true|false|null)/g, '$1<span class="c-json-n">$2</span>');
+    return s;
+  }
+
+  function renderLines(paneEl, htmlLines) {
+    paneEl.innerHTML = htmlLines.map((html, idx) =>
+      `<div class="code-line"><span class="code-ln">${idx + 1}</span><span class="code-line-txt">${html}</span></div>`
+    ).join('');
+  }
+
+  function currentRecord() {
+    if (selectedKind !== 'http') return null;
+    if (selectedId) {
+      const found = (state.history || []).find(h => h.id === selectedId);
+      if (found) return found;
+    }
+    return state.latestResponse || (state.history || [])[0] || null;
+  }
+
+  function renderSidebar() {
+    const list = document.getElementById('tree-list');
+    let html = `<div class="tree-root">▾ API HttpClient</div>`;
+    const hist = state.history || [];
+    const cur = currentRecord();
+
+    for (const h of hist) {
+      const active = selectedKind === 'http' && cur && cur.id === h.id;
+      const tag = h.protocol === 'DUBBO' ? 'DUBBO' : (h.method || 'GET');
+      const mCls = `m-${['GET','POST','PUT','DELETE','DUBBO'].includes(tag) ? tag : 'GET'}`;
+      const stText = h.error ? 'Error' : `Status: ${h.status}(${h.elapsed_ms}ms)`;
+      const stCls = (h.error || h.status >= 400) ? 'st-err' : 'st-ok';
+      html += `<div class="tree-item ${active ? 'active' : ''}" data-kind="http" data-id="${esc(h.id)}">
+        <span class="m-tag ${mCls}">${esc(tag)}</span>
+        <span class="item-title">${esc(h.request_title || h.url)}</span>
+        <span class="item-status ${stCls}">${esc(stText)}</span>
+      </div>`;
+    }
+
+    if (state.ws && (state.ws.connected || (state.ws.messages && state.ws.messages.length))) {
+      const active = selectedKind === 'ws';
+      html += `<div class="tree-item ${active ? 'active' : ''}" data-kind="ws" data-id="ws">
+        <span class="m-tag m-WS">WS</span>
+        <span class="item-title">${esc(state.ws.url || 'WebSocket')}</span>
+        <span class="item-status ${state.ws.connected ? 'st-ok' : 'st-err'}">${state.ws.connected ? '已连接' : '已断开'}</span>
+      </div>`;
+    }
+
+    for (const m of (state.mocks || [])) {
+      const active = selectedKind === 'mock' && selectedId === m.id;
+      html += `<div class="tree-item ${active ? 'active' : ''}" data-kind="mock" data-id="${esc(m.id)}">
+        <span class="m-tag m-MOCK">MOCK</span>
+        <span class="item-title">${esc(m.kind)} ${esc(m.url)}</span>
+        <span class="item-status st-ok">${esc(m.status)}</span>
+      </div>`;
+    }
+
+    if (!hist.length && !(state.mocks || []).length && !(state.ws && state.ws.url)) {
+      html += `<div class="empty">暂无请求记录</div>`;
+    }
+    list.innerHTML = html;
+  }
+
+  function renderDualPanes() {
+    const reqPane = document.getElementById('req-pane');
+    const respPane = document.getElementById('resp-pane');
+
+    if (selectedKind === 'ws') {
+      reqPane.innerHTML = `<div class="ws-compose">
+        <textarea id="ws-msg-input" placeholder='输入要发送的 WebSocket 文本或 JSON 消息…'></textarea>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <button class="tbtn play" id="btn-ws-send" style="border-color:var(--border)">发送 ws 消息</button>
+          <span style="color:var(--fg-muted)">${esc(state.ws.url || '')}</span>
+        </div>
+      </div>`;
+      document.getElementById('btn-ws-send').onclick = () => {
+        const ta = document.getElementById('ws-msg-input');
+        if (ta && ta.value.trim()) {
+          post({ op: 'ws-send', text: ta.value });
+          ta.value = '';
+        }
+      };
+      const msgs = (state.ws && state.ws.messages) || [];
+      const lines = msgs.map(m => {
+        const ts = new Date(m.timestamp_ms || Date.now()).toLocaleTimeString();
+        const arrow = m.direction === 'out' ? '↑↑↑ 发送: ' : m.direction === 'in' ? '↓↓↓ 接收: ' : '- ';
+        const cls = m.direction === 'out' ? 'c-url' : m.direction === 'in' ? 'c-ok' : 'c-comment';
+        return `<span class="${cls}">${esc(ts)} ${esc(arrow)}${esc(m.text)}</span>`;
+      });
+      renderLines(respPane, lines.length ? lines : ['<span class="c-comment">// 等待 WebSocket 消息…</span>']);
+      return;
+    }
+
+    if (selectedKind === 'mock') {
+      const m = (state.mocks || []).find(x => x.id === selectedId);
+      if (m) {
+        renderLines(reqPane, [
+          `<span class="c-comment">// Mock Server (${esc(m.status)})</span>`,
+          `<span class="c-method">${esc(m.kind)}</span> <span class="c-url">${esc(m.url)}</span>`
+        ]);
+        const logs = (m.logs || []).map(l => `<span class="c-ok">${esc(l)}</span>`);
+        renderLines(respPane, logs.length ? logs : ['<span class="c-comment">// 等待请求日志…</span>']);
+      }
+      return;
+    }
+
+    const r = currentRecord();
+    if (!r) {
+      reqPane.innerHTML = '<div class="empty">点击 .http 文件中的 ▶ 发起 HTTP / Dubbo / WebSocket 请求</div>';
+      respPane.innerHTML = '<div class="empty">调用结果将在此展示</div>';
+      return;
+    }
+
+    // LEFT PANE: Request Details (jufeng98/HttpClient style)
+    const reqBody = r.request_body || '';
+    const reqSize = new Blob([reqBody]).size;
+    const reqLines = [
+      `<span class="c-comment">// 大小: ${fmtSize(reqSize)}</span>`,
+      `<span class="c-sep">### ${esc(r.request_title || r.url)}</span>`,
+      `<span class="c-method">${esc(r.protocol === 'DUBBO' ? 'DUBBO' : r.method)}</span> <span class="c-url">${esc(r.url)}</span>`
+    ];
+    const reqHdrs = r.request_headers || [];
+    if (reqHdrs.length) {
+      if (reqHeadersOpen) {
+        reqLines.push(`<span class="c-fold" data-toggle="req-hdrs">▾ (Headers) 共 ${reqHdrs.length} 项</span>`);
+        for (const [k, v] of reqHdrs) {
+          reqLines.push(`<span class="c-hdr-k">${esc(k)}</span>: <span class="c-hdr-v">${esc(v)}</span>`);
+        }
+      } else {
+        const preview = reqHdrs.slice(0, 1).map(([k, v]) => `${k}: ${v}`).join('');
+        reqLines.push(`<span class="c-fold" data-toggle="req-hdrs">▸ (Headers)...${esc(preview)}...</span>`);
+      }
+    }
+    if (reqBody.trim()) {
+      reqLines.push('');
+      let prettyReq = reqBody;
+      try { prettyReq = JSON.stringify(JSON.parse(reqBody), null, 2); } catch {}
+      for (const l of prettyReq.split('\n')) {
+        reqLines.push(highlightJsonLine(l));
+      }
+    }
+    renderLines(reqPane, reqLines);
+
+    // RIGHT PANE: Response Details (jufeng98/HttpClient style)
+    const canRichPreview = (r.preview_kind === 'image' && r.body_base64)
+      || (r.preview_kind === 'html' && r.body_text)
+      || (r.preview_kind === 'pdf' && r.body_base64);
+    const showPreview = previewMode || r.preview_kind === 'image' || r.preview_kind === 'pdf';
+    if (canRichPreview && showPreview) {
+      if (r.preview_kind === 'image') {
+        const mime = (r.content_type || 'image/png').split(';')[0];
+        respPane.innerHTML = `<div class="preview-box"><img class="preview-img" src="data:${esc(mime)};base64,${r.body_base64}" /></div>`;
+      } else if (r.preview_kind === 'pdf') {
+        respPane.innerHTML = `<div class="preview-box"><iframe class="preview-frame" src="data:application/pdf;base64,${r.body_base64}"></iframe></div>`;
+      } else if (r.preview_kind === 'html') {
+        respPane.innerHTML = `<div class="preview-box"><iframe class="preview-frame" sandbox="" srcdoc="${esc(r.body_text)}"></iframe></div>`;
+      }
+      return;
+    }
+
+    const respLines = [
+      `<span class="${r.error || r.status >= 400 ? 'c-err' : 'c-comment'}">// 状态: ${r.error ? 'ERROR' : r.status}, 耗时: ${r.elapsed_ms}ms, 大小: ${fmtSize(r.size_bytes)}${r.saved_file ? ', 已保存: ' + esc(r.saved_file) : ''}</span>`,
+      `<span class="c-sep">### ${esc(r.request_title || r.url)}</span>`,
+      `<span class="c-method">${esc(r.protocol === 'DUBBO' ? 'DUBBO' : r.method)}</span> <span class="c-url">${esc(r.url)}</span>`
+    ];
+    const respHdrs = r.headers || [];
+    if (respHdrs.length) {
+      if (respHeadersOpen) {
+        respLines.push(`<span class="c-fold" data-toggle="resp-hdrs">▾ (Headers) 共 ${respHdrs.length} 项</span>`);
+        for (const [k, v] of respHdrs) {
+          respLines.push(`<span class="c-hdr-k">${esc(k)}</span>: <span class="c-hdr-v">${esc(v)}</span>`);
+        }
+      } else {
+        const ct = respHdrs.find(([k]) => k.toLowerCase() === 'content-type') || respHdrs[0];
+        respLines.push(`<span class="c-fold" data-toggle="resp-hdrs">▸ (Headers)...${esc(ct[0])}: ${esc(ct[1])}...</span>`);
+      }
+    }
+    respLines.push('');
+    if (r.error) {
+      for (const l of String(r.error).split('\n')) {
+        respLines.push(`<span class="c-err">${esc(l)}</span>`);
+      }
+    } else if (r.body_text != null) {
+      let formatted = r.body_text;
+      if (r.preview_kind === 'json') {
+        try { formatted = JSON.stringify(JSON.parse(r.body_text), null, 2); } catch {}
+      }
+      for (const l of formatted.split('\n')) {
+        respLines.push(r.preview_kind === 'json' ? highlightJsonLine(l) : esc(l));
+      }
+    } else {
+      respLines.push(`<span class="c-comment">// [Binary ${esc(r.content_type)}, ${fmtSize(r.size_bytes)}]</span>`);
+    }
+
+    if (r.tests && r.tests.length) {
+      respLines.push('');
+      respLines.push(`<span class="c-comment">// Tests</span>`);
+      for (const t of r.tests) {
+        respLines.push(`<span class="${t.passed ? 'c-ok' : 'c-err'}">// [${t.passed ? 'PASS' : 'FAIL'}] ${esc(t.name)}${t.error ? ' — ' + esc(t.error) : ''}</span>`);
+      }
+    }
+    if (r.logs && r.logs.length) {
+      respLines.push('');
+      respLines.push(`<span class="c-comment">// Console</span>`);
+      for (const log of r.logs) {
+        respLines.push(`<span class="c-comment">// ${esc(log)}</span>`);
+      }
+    }
+    renderLines(respPane, respLines);
+  }
+
+  function renderCookies() {
+    const cookies = state.cookies || [];
+    document.getElementById('cookie-count').textContent = cookies.length;
+    const el = document.getElementById('cookies-body');
+    if (!cookies.length) { el.innerHTML = '<div class="empty">暂无本地 Cookie</div>'; return; }
+    el.innerHTML = `<table><thead><tr><th>Name</th><th>Value</th><th>Domain</th><th></th></tr></thead><tbody>${
+      cookies.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.value)}</td><td>${esc(c.domain)}</td><td><button class="tbtn stop" onclick='post({op:"delete-cookie",domain:${JSON.stringify(c.domain)},name:${JSON.stringify(c.name)}})'>删</button></td></tr>`).join('')
+    }</tbody></table>`;
+  }
+
+  function renderEnvPopover() {
+    const el = document.getElementById('env-popover-body');
+    const names = state.envNames || [];
+    const cur = state.activeEnv || '';
+    let html = names.map(n => {
+      const active = cur === n;
+      return `<div class="tree-item ${active ? 'active' : ''}" style="padding-left:12px;" data-env="${esc(n)}">${active ? '✓ ' : '　'}${esc(n)}</div>`;
+    }).join('');
+    html += `<div class="tree-item ${!cur ? 'active' : ''}" style="padding-left:12px; color:var(--fg-muted);" data-env="">${!cur ? '✓ ' : '　'}无环境</div>`;
+    el.innerHTML = html;
+  }
+
+  function render() {
+    const envEl = document.getElementById('env-pill-text');
+    if (envEl) envEl.textContent = state.activeEnv || '无环境';
+    renderEnvPopover();
+    renderSidebar();
+    renderDualPanes();
+    renderCookies();
+  }
+
+  // Draggable 3-column splitters
+  (function setupResizers() {
+    const sidebar = document.getElementById('sidebar');
+    const res1 = document.getElementById('resizer-sidebar');
+    const split = document.getElementById('split-panes');
+    const paneLeft = document.getElementById('pane-left');
+    const paneRight = document.getElementById('pane-right');
+    const res2 = document.getElementById('resizer-panes');
+
+    let dragMode = null;
+    res1.addEventListener('mousedown', e => {
+      e.preventDefault();
+      dragMode = 'sidebar';
+      res1.classList.add('dragging');
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+    });
+    res2.addEventListener('mousedown', e => {
+      e.preventDefault();
+      dragMode = 'panes';
+      res2.classList.add('dragging');
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+    });
+    window.addEventListener('mousemove', e => {
+      if (!dragMode) return;
+      if (dragMode === 'sidebar') {
+        const w = Math.max(140, Math.min(window.innerWidth * 0.5, e.clientX));
+        sidebar.style.width = w + 'px';
+      } else if (dragMode === 'panes') {
+        const rect = split.getBoundingClientRect();
+        const resWidth = res2.getBoundingClientRect().width || 5;
+        const maxLeft = Math.max(120, rect.width - resWidth - 120);
+        const leftPx = Math.max(120, Math.min(maxLeft, e.clientX - rect.left));
+        paneLeft.style.flex = `0 0 ${leftPx}px`;
+        paneRight.style.flex = '1 1 0%';
+      }
+    });
+    window.addEventListener('mouseup', () => {
+      if (!dragMode) return;
+      dragMode = null;
+      res1.classList.remove('dragging');
+      res2.classList.remove('dragging');
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    });
+  })();
+
+  // Event bindings
+  document.getElementById('tree-list').addEventListener('click', e => {
+    const it = e.target.closest('.tree-item');
+    if (!it) return;
+    selectedKind = it.dataset.kind;
+    selectedId = it.dataset.id;
+    previewMode = false;
+    if (selectedKind === 'http') post({ op: 'select-history', id: selectedId });
+    render();
+  });
+
+  document.addEventListener('click', e => {
+    const fold = e.target.closest('.c-fold');
+    if (!fold) return;
+    if (fold.dataset.toggle === 'req-hdrs') reqHeadersOpen = !reqHeadersOpen;
+    if (fold.dataset.toggle === 'resp-hdrs') respHeadersOpen = !respHeadersOpen;
+    renderDualPanes();
+  });
+
+  document.getElementById('btn-rerun').onclick = () => {
+    post({ op: 'rerun-latest', id: selectedKind === 'http' ? selectedId : null });
+  };
+  document.getElementById('btn-stop').onclick = () => post({ op: 'editor-stop' });
+  document.getElementById('btn-env-pill').onclick = () => {
+    document.getElementById('cookies-drawer').classList.remove('open');
+    document.getElementById('env-drawer').classList.toggle('open');
+  };
+  document.getElementById('btn-refresh-env-pop').onclick = () => {
+    post({ op: 'refresh-env' });
+  };
+  document.getElementById('env-popover-body').addEventListener('click', e => {
+    const it = e.target.closest('[data-env]');
+    if (!it) return;
+    const chosen = it.dataset.env;
+    document.getElementById('env-drawer').classList.remove('open');
+    post({ op: 'switch-env', env: chosen });
+  });
+  document.getElementById('btn-clear-all').onclick = () => { selectedId = null; post({ op: 'clear-history' }); };
+  document.getElementById('btn-cookies-toggle').onclick = () => document.getElementById('cookies-drawer').classList.toggle('open');
+  document.getElementById('btn-close-cookies').onclick = () => document.getElementById('cookies-drawer').classList.remove('open');
+  document.getElementById('btn-clear-cookies').onclick = () => post({ op: 'clear-cookies' });
+
+  // Mini side toolbar actions
+  const reqPane = document.getElementById('req-pane');
+  const respPane = document.getElementById('resp-pane');
+  document.getElementById('req-fold-btn').onclick = () => { reqHeadersOpen = !reqHeadersOpen; renderDualPanes(); };
+  document.getElementById('req-wrap-btn').onclick = e => { reqPane.classList.toggle('wrap'); e.currentTarget.classList.toggle('active'); };
+  document.getElementById('req-top-btn').onclick = () => { reqPane.scrollTop = 0; };
+  document.getElementById('req-bot-btn').onclick = () => { reqPane.scrollTop = reqPane.scrollHeight; };
+  document.getElementById('req-copy-btn').onclick = () => {
+    const r = currentRecord();
+    if (r && navigator.clipboard) navigator.clipboard.writeText(r.request_body || r.url || '');
+  };
+
+  document.getElementById('resp-fold-btn').onclick = () => { respHeadersOpen = !respHeadersOpen; renderDualPanes(); };
+  document.getElementById('resp-wrap-btn').onclick = e => { respPane.classList.toggle('wrap'); e.currentTarget.classList.toggle('active'); };
+  document.getElementById('resp-top-btn').onclick = () => { respPane.scrollTop = 0; };
+  document.getElementById('resp-bot-btn').onclick = () => { respPane.scrollTop = respPane.scrollHeight; };
+  document.getElementById('resp-copy-btn').onclick = () => {
+    const r = currentRecord();
+    if (r && navigator.clipboard) navigator.clipboard.writeText(r.body_text || r.error || '');
+  };
+  document.getElementById('resp-preview-btn').onclick = e => {
+    previewMode = !previewMode;
+    e.currentTarget.classList.toggle('active', previewMode);
+    renderDualPanes();
+  };
+  document.getElementById('resp-save-btn').onclick = async () => {
+    const r = currentRecord();
+    if (!r || !window.openidea || !window.openidea.saveFile) return;
+    const ext = r.preview_kind === 'json' ? 'json' : r.preview_kind === 'html' ? 'html' : r.preview_kind === 'pdf' ? 'pdf' : r.preview_kind === 'image' ? 'png' : 'txt';
+    if (r.body_base64) {
+      const bin = Uint8Array.from(atob(r.body_base64), c => c.charCodeAt(0));
+      await window.openidea.saveFile({ name: `response.${ext}`, data: bin });
+    } else {
+      await window.openidea.saveFile({ name: `response.${ext}`, data: r.body_text || '' });
+    }
+  };
+
+  if (window.openidea && window.openidea.onMessage) {
+    window.openidea.onMessage(raw => {
+      try {
+        const msg = JSON.parse(raw);
+        if (msg.type === 'state') {
+          const prevLatestId = state.latestResponse ? state.latestResponse.id : null;
+          state = msg;
+          if (msg.latestResponse && msg.latestResponse.id !== prevLatestId) {
+            selectedKind = 'http';
+            selectedId = msg.latestResponse.id;
+            previewMode = false;
+          }
+          render();
+        }
+      } catch {}
+    });
+  }
+  post({ op: 'ready' });
+</script>
+</body>
+</html>

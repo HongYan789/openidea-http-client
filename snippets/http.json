@@ -1,0 +1,193 @@
+{
+  "GET Request": {
+    "prefix": "gtr",
+    "body": [
+      "### ${1:GET request}",
+      "GET http://${2:localhost:8080}/${3:api/item}",
+      "${4:Accept}: ${5:application/json}",
+      "$0"
+    ],
+    "description": "GET http://example.com/get"
+  },
+  "GET Request with Query Parameter": {
+    "prefix": "gtrp",
+    "body": [
+      "### ${1:GET request with params}",
+      "GET http://${2:localhost:8080}/${3:api/item}?${4:id}=${5:99}",
+      "${6:Accept}: ${7:application/json}",
+      "$0"
+    ],
+    "description": "GET http://example.com/get?id=99"
+  },
+  "POST JSON Request": {
+    "prefix": "ptr",
+    "body": [
+      "### ${1:POST JSON request}",
+      "POST http://${2:localhost:8080}/${3:api/item}",
+      "Content-Type: ${4:application/json}",
+      "Accept: ${5:application/json}",
+      "",
+      "${6:{}}",
+      "$0"
+    ],
+    "description": "POST application/json"
+  },
+  "POST Form Urlencoded Request": {
+    "prefix": "ptrp",
+    "body": [
+      "### ${1:POST form request}",
+      "POST http://${2:localhost:8080}/${3:api/item}",
+      "Content-Type: application/x-www-form-urlencoded",
+      "",
+      "${4:id}=${5:88}&${6:name}=${7:openidea}",
+      "$0"
+    ],
+    "description": "POST application/x-www-form-urlencoded"
+  },
+  "POST Multipart Form Request": {
+    "prefix": "mptr",
+    "body": [
+      "### ${1:POST multipart}",
+      "POST http://${2:localhost:8080}/${3:api/upload}",
+      "Content-Type: multipart/form-data; boundary=WebAppBoundary",
+      "",
+      "--WebAppBoundary",
+      "Content-Disposition: form-data; name=\"${4:field-name}\"",
+      "Content-Type: text/plain",
+      "",
+      "${5:field-value}",
+      "--WebAppBoundary--",
+      "$0"
+    ],
+    "description": "POST multipart/form-data"
+  },
+  "POST File Multipart Request": {
+    "prefix": "fptr",
+    "body": [
+      "### ${1:POST file multipart}",
+      "POST http://${2:localhost:8080}/${3:api/upload}",
+      "Content-Type: multipart/form-data; boundary=WebAppBoundary",
+      "",
+      "--WebAppBoundary",
+      "Content-Disposition: form-data; name=\"${4:file}\"; filename=\"${5:sample.txt}\"",
+      "Content-Type: application/octet-stream",
+      "",
+      "< ${6:./sample.txt}",
+      "--WebAppBoundary--",
+      "$0"
+    ],
+    "description": "POST file via multipart/form-data"
+  },
+  "WebSocket Request": {
+    "prefix": "wsr",
+    "body": [
+      "### ${1:WebSocket request}",
+      "WEBSOCKET ${2:ws}://${3:localhost:8080}/${4:ws}",
+      "$0"
+    ],
+    "description": "WebSocket Request"
+  },
+  "Dubbo Request": {
+    "prefix": "dtr",
+    "body": [
+      "### ${1:Dubbo request}",
+      "DUBBO dubbo://${2:localhost}:${3:20880}",
+      "Content-Type: application/json",
+      "Interface: ${4:com.example.DemoDubboService}",
+      "Method: ${5:getInfo}",
+      "Version: ${6:1.0.0}",
+      "",
+      "{",
+      "  $0",
+      "}"
+    ],
+    "description": "DUBBO request (interface in project)"
+  },
+  "Dubbo Request with Arg Types": {
+    "prefix": "dtrp",
+    "body": [
+      "### ${1:Dubbo request}",
+      "DUBBO dubbo://${2:localhost}:${3:20880}",
+      "Content-Type: application/json",
+      "Interface-Name: ${4:com.example.DemoDubboService}",
+      "Method: ${5:getOrderList}",
+      "Version: ${6:1.0.0}",
+      "Arg0-Type: ${7:com.example.dto.QueryDto}",
+      "",
+      "{",
+      "  \"Arg0-Type\": {$0}",
+      "}"
+    ],
+    "description": "DUBBO request with Arg0-Type"
+  },
+  "Mock HTTP Server": {
+    "prefix": "mockhttp",
+    "body": [
+      "### ${1:Mock HTTP Server}",
+      "# @responseStatus ${2:200}",
+      "MOCK_SERVER http://localhost:${3:8088}",
+      "Content-Type: application/json",
+      "",
+      "{",
+      "  \"id\": \"{{$uuid}}\",",
+      "  \"time\": \"{{$datetime}}\"",
+      "}",
+      "$0"
+    ],
+    "description": "Start a local Mock HTTP server"
+  },
+  "Mock WebSocket Server": {
+    "prefix": "mockws",
+    "body": [
+      "### ${1:Mock WebSocket Server}",
+      "# @timeout ${2:1000}",
+      "MOCK_WS ws://localhost:${3:8999}/${4:ws}",
+      "Content-Type: application/json",
+      "",
+      "{",
+      "  \"title\": \"{{$random.book.title}}\",",
+      "  \"time\": \"{{$datetime}}\"",
+      "}",
+      "$0"
+    ],
+    "description": "Start a local Mock WebSocket server"
+  },
+  "Mock Dubbo Provider": {
+    "prefix": "mockdubbo",
+    "body": [
+      "### ${1:Mock Dubbo Provider}",
+      "MOCK_DUBBO dubbo://localhost:${2:20888}",
+      "Content-Type: application/json",
+      "Interface-Name: ${3:com.example.DemoDubboService}",
+      "Method: ${4:getInfo}",
+      "Version: ${5:1.0.0}",
+      "",
+      "{",
+      "  \"code\": 0,",
+      "  \"time\": \"{{$datetime}}\"",
+      "}",
+      "$0"
+    ],
+    "description": "Start a local Mock Dubbo server"
+  },
+  "Response Handler jsonPath": {
+    "prefix": "jsonPath",
+    "body": [
+      "> {%",
+      "    client.log(jsonPath(response.body, \"$.${1:data}\"));",
+      "%}",
+      "$0"
+    ],
+    "description": "Extract JSON field via jsonPath"
+  },
+  "Response Handler xpath": {
+    "prefix": "xpath",
+    "body": [
+      "> {%",
+      "    client.log(xpath(response.body, \"/${1:root/item}\"));",
+      "%}",
+      "$0"
+    ],
+    "description": "Extract XML node via xpath"
+  }
+}

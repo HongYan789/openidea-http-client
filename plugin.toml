@@ -1,0 +1,206 @@
+id = "hongyan.http-client"
+name = "HTTP Client Pro"
+version = "1.0.0"
+description = "Full-featured HTTP / WebSocket / Dubbo / Mock Server client for OpenIDEA, with SpringMVC navigation, JS pre/post/global scripts, Cookie Jar, Environments, and Image/HTML/PDF response previews."
+authors = ["HongYan789"]
+license = "Apache-2.0"
+homepage = "https://github.com/HongYan789/openidea-http-client"
+categories = ["tools", "frameworks"]
+icon = "icon.svg"
+icon-dark = "icon_dark.svg"
+engines.openidea = "^1.23"
+wasm = "dist/plugin.wasm"
+activation = ["on-language:http", "on-file:**/*.http", "on-file:**/*.rest", "on-view:http-client"]
+
+[capabilities]
+required = [
+  "project.read",
+  "editor.read",
+  "storage",
+  "events",
+]
+optional = [
+  "project.write",
+  "editor.write",
+  "net:ask",
+  "net.http:localhost",
+  "net.http:127.0.0.1",
+  "clipboard",
+  "clipboard.read",
+  "process:python3",
+  "process:node",
+  "fs.read:~/Library/Application Support/ai.l0ng.openidea/scratches",
+]
+
+[[contributes.commands]]
+id = "run-request"
+title = "HTTP Client: Run Request at Cursor"
+category = "HTTP Client"
+
+[[contributes.commands]]
+id = "run-all"
+title = "HTTP Client: Run All Requests in File"
+category = "HTTP Client"
+
+[[contributes.commands]]
+id = "switch-env"
+title = "HTTP Client: Switch Environment"
+category = "HTTP Client"
+
+[[contributes.commands]]
+id = "copy-as-curl"
+title = "HTTP Client: Convert to cURL and Copy"
+category = "HTTP Client"
+
+[[contributes.commands]]
+id = "import-curl"
+title = "HTTP Client: Import Request from cURL"
+category = "HTTP Client"
+
+[[contributes.commands]]
+id = "generate-from-endpoint"
+title = "HTTP Client: Generate Request from SpringMVC Endpoint"
+category = "HTTP Client"
+
+[[contributes.commands]]
+id = "scan-endpoints"
+title = "HTTP Client: Rescan SpringMVC & Dubbo APIs"
+category = "HTTP Client"
+
+[[contributes.commands]]
+id = "clear-cookies"
+title = "HTTP Client: Clear Stored Cookies"
+category = "HTTP Client"
+
+[[contributes.commands]]
+id = "stop-all-mocks"
+title = "HTTP Client: Stop All Mock Servers"
+category = "HTTP Client"
+
+[[contributes.commands]]
+id = "open-panel"
+title = "HTTP Client: Open Tool Window"
+category = "HTTP Client"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "run-request"
+submenu = "HTTP Client"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "run-all"
+submenu = "HTTP Client"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "switch-env"
+submenu = "HTTP Client"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "copy-as-curl"
+submenu = "HTTP Client"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "import-curl"
+submenu = "HTTP Client"
+
+[[contributes.menus]]
+menu = "tools"
+command = "open-panel"
+
+[[contributes.menus]]
+menu = "tools"
+command = "scan-endpoints"
+
+[[contributes.keymaps]]
+command = "run-request"
+key = "Ctrl+Alt+R"
+mac = "Meta+Alt+R"
+
+[[contributes.keymaps]]
+command = "switch-env"
+key = "Ctrl+Alt+E"
+mac = "Meta+Alt+E"
+
+[[contributes.markerIcons]]
+id = "run-http"
+icon = "icons/run-http.svg"
+
+[[contributes.markerIcons]]
+id = "run-dubbo"
+icon = "icons/run-dubbo.svg"
+
+[[contributes.markerIcons]]
+id = "run-ws"
+icon = "icons/run-ws.svg"
+
+[[contributes.markerIcons]]
+id = "run-mock"
+icon = "icons/run-mock.svg"
+
+[[contributes.views]]
+id = "http-client"
+title = "HTTP Client"
+icon = "icon.svg"
+location = "bottom"
+web = "web/index.html"
+
+[[contributes.customEditors]]
+id = "http-editor"
+title = "HTTP Client"
+patterns = ["*.http", "*.rest"]
+priority = "default"
+web = "web/editor.html"
+
+[[contributes.providers]]
+kinds = [
+  "completion",
+  "definition",
+  "code-actions",
+  "code-lenses",
+  "hover",
+  "gutter-actions",
+  "folding",
+  "document-symbols",
+  "semantic-tokens",
+  "diagnostics",
+  "injections",
+  "rename",
+]
+languages = ["http"]
+
+[[contributes.providers]]
+kinds = ["gutter-actions"]
+languages = ["java", "kotlin"]
+
+[[contributes.endpoints]]
+files = ["**/*.java", "**/*.kt"]
+
+[[contributes.searchCategories]]
+id = "spring-apis"
+title = "SpringMVC APIs"
+
+[[contributes.snippets]]
+language = "http"
+path = "snippets/http.json"
+
+[[contributes.fileTemplates]]
+id = "http-request"
+name = "HTTP Request"
+extension = "http"
+path = "templates/request.http"
+
+[[contributes.fileTemplates]]
+id = "http-env"
+name = "HTTP Client Environment"
+fileName = "http-client.env.json"
+path = "templates/env.json"
+
+[[contributes.fileTemplates]]
+id = "http-private-env"
+name = "HTTP Client Private Environment"
+fileName = "http-client.private.env.json"
+path = "templates/private-env.json"

@@ -1,0 +1,8 @@
+{
+  "dev": {
+    "token": "dev-secret-token"
+  },
+  "prod": {
+    "token": "prod-secret-token"
+  }
+}

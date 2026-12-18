@@ -1,0 +1,32 @@
+[package]
+name = "openidea-http-client"
+version = "1.0.0"
+edition = "2024"
+description = "Full-featured HTTP / WebSocket / Dubbo / Mock Server client plugin for OpenIDEA, inspired by jufeng98/HttpClient"
+license = "Apache-2.0"
+repository = "https://github.com/HongYan789/openidea-http-client"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# Enable once OpenIDEA PR #11336 (ui.http-environment / http-environment-changed) is released
+native-env-sync = []
+
+[dependencies]
+openidea-plugin = { git = "https://github.com/l0ng-ai/openidea", tag = "v0.1.61" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+md-5 = "0.10"
+sha1 = "0.10"
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+regex-lite = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

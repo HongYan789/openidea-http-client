@@ -1,0 +1,9 @@
+### Sample GET Request
+GET https://httpbin.org/get?id={{$uuid}}
+Accept: application/json
+
+> {%
+    client.test("Status is 200", () => {
+        client.assert(response.status === 200, "Expected HTTP 200");
+    });
+%}
