@@ -1,6 +1,6 @@
 # HTTP Client Pro (`hongyan.http-client`)
 
-A full-featured HTTP / WebSocket / Dubbo / Mock Server client plugin for [OpenIDEA](https://github.com/l0ng-ai/openidea), inspired by IntelliJ IDEA's [jufeng98/HttpClient](https://github.com/jufeng98/HttpClient) (built on the OpenIDEA WebAssembly Component Model, API 1.23+ / OpenIDEA 0.1.60+).
+A full-featured HTTP / WebSocket / Dubbo / Mock Server client plugin for [OpenIDEA](https://github.com/l0ng-ai/openidea), inspired by IntelliJ IDEA's [jufeng98/HttpClient](https://github.com/jufeng98/HttpClient) (built on the OpenIDEA WebAssembly Component Model, API 1.25+ / OpenIDEA 0.1.62+).
 
 借鉴 IntelliJ IDEA 经典 HTTP 插件 [jufeng98/HttpClient](https://github.com/jufeng98/HttpClient)，为 **OpenIDEA** 实现的全功能 HTTP / WebSocket / Dubbo / Mock Server 客户端插件。
 

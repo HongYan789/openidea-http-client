@@ -1,6 +1,6 @@
 id = "hongyan.http-client"
 name = "HTTP Client Pro"
-version = "1.0.0"
+version = "1.1.0"
 description = "Full-featured HTTP / WebSocket / Dubbo / Mock Server client for OpenIDEA, with SpringMVC navigation, JS pre/post/global scripts, Cookie Jar, Environments, and Image/HTML/PDF response previews."
 authors = ["HongYan789"]
 license = "Apache-2.0"
@@ -8,7 +8,7 @@ homepage = "https://github.com/HongYan789/openidea-http-client"
 categories = ["tools", "frameworks"]
 icon = "icon.svg"
 icon-dark = "icon_dark.svg"
-engines.openidea = "^1.23"
+engines.openidea = "^1.25"
 wasm = "dist/plugin.wasm"
 activation = ["on-language:http", "on-file:**/*.http", "on-file:**/*.rest", "on-view:http-client"]
 

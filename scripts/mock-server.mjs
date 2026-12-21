@@ -48,23 +48,68 @@ function parseHostPort(urlStr, defaultPort) {
   }
 }
 
+function isWithinRoot(root, target) {
+  const rel = path.relative(root, target);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function resolveStaticPath(staticFolder, rawUrl) {
+  let base;
+  try {
+    base = fs.realpathSync(staticFolder);
+  } catch {
+    return { status: 404, fullPath: null, relPath: '' };
+  }
+  let decoded;
+  try {
+    decoded = decodeURIComponent((rawUrl || '/').split('?')[0]);
+  } catch {
+    return { status: 403, fullPath: null, relPath: '' };
+  }
+  if (decoded.includes('\0')) {
+    return { status: 403, fullPath: null, relPath: '' };
+  }
+  const relPath = decoded.replace(/\\/g, '/').replace(/^\/+/, '');
+  const candidate = path.resolve(base, relPath);
+  if (!isWithinRoot(base, candidate)) {
+    return { status: 403, fullPath: null, relPath: '' };
+  }
+  if (!fs.existsSync(candidate)) {
+    return { status: 404, fullPath: null, relPath };
+  }
+  let fullPath;
+  try {
+    fullPath = fs.realpathSync(candidate);
+  } catch {
+    return { status: 404, fullPath: null, relPath };
+  }
+  if (!isWithinRoot(base, fullPath)) {
+    return { status: 403, fullPath: null, relPath: '' };
+  }
+  return { status: 200, fullPath, relPath };
+}
+
 if (cfg.kind === 'MOCK_SERVER') {
   const { host, port } = parseHostPort(cfg.url, 8080);
   const status = Number(cfg.responseStatus) || 200;
   const server = http.createServer((req, res) => {
     log(`HTTP ${req.method} ${req.url}`);
     if (cfg.staticFolder) {
-      const safePath = path.normalize((req.url || '/').split('?')[0]).replace(/^(\.\.(\/|\\|$))+/, '');
-      const fullPath = path.join(cfg.staticFolder, safePath);
-      if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
-        res.writeHead(200);
-        fs.createReadStream(fullPath).pipe(res);
+      const resolved = resolveStaticPath(cfg.staticFolder, req.url || '/');
+      if (resolved.status === 403) {
+        res.writeHead(403, { 'Content-Type': 'text/plain' });
+        res.end('Forbidden');
         return;
       }
-      if (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()) {
-        const items = fs.readdirSync(fullPath);
+      if (resolved.fullPath && fs.statSync(resolved.fullPath).isFile()) {
+        res.writeHead(200);
+        fs.createReadStream(resolved.fullPath).pipe(res);
+        return;
+      }
+      if (resolved.fullPath && fs.statSync(resolved.fullPath).isDirectory()) {
+        const items = fs.readdirSync(resolved.fullPath);
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ directory: safePath, entries: items }, null, 2));
+        res.end(JSON.stringify({ directory: resolved.relPath, entries: items }, null, 2));
         return;
       }
       res.writeHead(404, { 'Content-Type': 'text/plain' });

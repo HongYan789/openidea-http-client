@@ -62,6 +62,31 @@ def parse_host_port(url_str: str, default_port: int):
         return "127.0.0.1", default_port
 
 
+def resolve_static_path(static_folder: str, raw_url: str):
+    """Resolve raw_url within static_folder safely. Returns (status_code, resolved_path, rel_path)."""
+    try:
+        base = os.path.realpath(static_folder)
+    except OSError:
+        return 404, None, ""
+    if not os.path.isdir(base):
+        return 404, None, ""
+    raw_path = raw_url.split("?", 1)[0]
+    decoded = urllib.parse.unquote(raw_path)
+    if "\x00" in decoded:
+        return 403, None, ""
+    rel = decoded.replace("\\", "/").lstrip("/")
+    candidate = os.path.normpath(os.path.join(base, rel))
+    try:
+        if os.path.commonpath([base, candidate]) != base:
+            return 403, None, ""
+        full = os.path.realpath(candidate)
+        if os.path.commonpath([base, full]) != base:
+            return 403, None, ""
+    except ValueError:
+        return 403, None, ""
+    return 200, full, rel
+
+
 kind = cfg.get("kind", "MOCK_SERVER")
 
 if kind == "MOCK_SERVER":
@@ -73,15 +98,19 @@ if kind == "MOCK_SERVER":
         def _handle(self):
             log(f"HTTP {self.command} {self.path}")
             if static_folder:
-                req_path = urllib.parse.unquote(self.path.split("?", 1)[0]).lstrip("/")
-                full = os.path.normpath(os.path.join(static_folder, req_path))
-                if os.path.isfile(full):
+                code, full, req_path = resolve_static_path(static_folder, self.path)
+                if code == 403:
+                    self.send_response(403)
+                    self.end_headers()
+                    self.wfile.write(b"Forbidden")
+                    return
+                if full and os.path.isfile(full):
                     self.send_response(200)
                     self.end_headers()
                     with open(full, "rb") as f:
                         self.wfile.write(f.read())
                     return
-                if os.path.isdir(full):
+                if full and os.path.isdir(full):
                     body = json.dumps({"directory": req_path, "entries": os.listdir(full)}, indent=2).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json; charset=utf-8")
