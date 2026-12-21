@@ -252,7 +252,13 @@ function pickSignature(sigs, parsedBody) {
   return sigs[0];
 }
 
-function formatInvokeArgs(bodyStr, argTypes) {
+function jsonStringifyAscii(val) {
+  return JSON.stringify(val).replace(/[\u0080-\uffff]/g, (c) =>
+    '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')
+  );
+}
+
+function formatInvokeArgs(bodyStr, argTypes, paramNames) {
   if (!bodyStr || !bodyStr.trim()) return '';
   let parsed;
   try {
@@ -261,42 +267,57 @@ function formatInvokeArgs(bodyStr, argTypes) {
     return bodyStr.trim();
   }
   const types = (argTypes || []).map((t) => (t || '').trim()).filter(Boolean);
+  const names = (paramNames || []).map((n) => (n || '').trim()).filter(Boolean);
   if (Array.isArray(parsed)) {
-    return parsed.map((v, idx) => JSON.stringify(maybeInjectClass(v, types[idx] || ''))).join(', ');
+    return parsed.map((v, idx) => jsonStringifyAscii(maybeInjectClass(v, types[idx] || ''))).join(', ');
   }
   if (parsed && typeof parsed === 'object') {
     const keys = Object.keys(parsed);
+    if (keys.length === 0) return '';
+    if (names.length > 0 && names.every((n) => Object.prototype.hasOwnProperty.call(parsed, n))) {
+      return names.map((n, idx) => jsonStringifyAscii(maybeInjectClass(parsed[n], types[idx] || ''))).join(', ');
+    }
     if (keys.length > 0 && keys.every((k) => /^Arg\d+-Type$/i.test(k))) {
       const sorted = [...keys].sort((a, b) => Number(a.match(/\d+/)[0]) - Number(b.match(/\d+/)[0]));
-      return sorted.map((k, idx) => JSON.stringify(maybeInjectClass(parsed[k], types[idx] || ''))).join(', ');
+      return sorted.map((k, idx) => jsonStringifyAscii(maybeInjectClass(parsed[k], types[idx] || ''))).join(', ');
     }
     if (types.length > 1 && keys.length === types.length) {
-      return keys.map((k, idx) => JSON.stringify(maybeInjectClass(parsed[k], types[idx]))).join(', ');
+      return keys.map((k, idx) => jsonStringifyAscii(maybeInjectClass(parsed[k], types[idx]))).join(', ');
     }
     if (keys.length === 1) {
       const onlyVal = parsed[keys[0]];
       const t0 = types[0] || '';
       if (onlyVal && typeof onlyVal === 'object' && !Array.isArray(onlyVal)) {
-        return JSON.stringify(maybeInjectClass(onlyVal, t0));
+        return jsonStringifyAscii(maybeInjectClass(onlyVal, t0));
       }
       if (t0 && !isPojoType(t0)) {
-        return JSON.stringify(onlyVal);
+        return jsonStringifyAscii(onlyVal);
       }
     }
-    return JSON.stringify(maybeInjectClass(parsed, types[0] || ''));
+    return jsonStringifyAscii(maybeInjectClass(parsed, types[0] || ''));
   }
-  return JSON.stringify(parsed);
+  return jsonStringifyAscii(parsed);
 }
+
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 function sendTelnetCommand(socket, cmd, timeoutMs, host, port) {
   return new Promise((resolve, reject) => {
-    let buffer = '';
+    const chunks = [];
+    let totalBytes = 0;
+    let tail = '';
     let settled = false;
     const onData = (chunk) => {
-      buffer += chunk.toString('utf8');
-      if (buffer.includes('dubbo>')) finish(null, buffer);
+      chunks.push(chunk);
+      totalBytes += chunk.length;
+      tail = (tail + chunk.toString('latin1')).slice(-32);
+      if (tail.includes('dubbo>')) {
+        finish(null, Buffer.concat(chunks).toString('utf8'));
+      } else if (totalBytes >= MAX_RESPONSE_BYTES) {
+        finish(null, Buffer.concat(chunks).toString('utf8') + '\n... [truncated at 4 MiB]');
+      }
     };
-    const onEnd = () => finish(null, buffer);
+    const onEnd = () => finish(null, Buffer.concat(chunks).toString('utf8'));
     const onErr = (err) => finish(err);
     const finish = (err, val) => {
       if (settled) return;
@@ -309,7 +330,7 @@ function sendTelnetCommand(socket, cmd, timeoutMs, host, port) {
       else resolve(val);
     };
     const timer = setTimeout(() => {
-      if (buffer) finish(null, buffer);
+      if (chunks.length) finish(null, Buffer.concat(chunks).toString('utf8'));
       else finish(new Error(`Dubbo connection/read timeout after ${timeoutMs}ms (${host}:${port})`));
     }, timeoutMs || 10000);
     socket.on('data', onData);
@@ -319,13 +340,15 @@ function sendTelnetCommand(socket, cmd, timeoutMs, host, port) {
   });
 }
 
-async function invokeDubboTelnet({ host, port, interfaceName, method, bodyStr, argTypes, timeoutMs }) {
+async function invokeDubboTelnet({ host, port, interfaceName, method, bodyStr, argTypes, paramNames, timeoutMs }) {
   const start = Date.now();
-  let effectiveTypes = (argTypes || []).map((t) => (t || '').trim()).filter(Boolean);
+  let effectiveTypes = (argTypes || []).map((t) => (t || '').trim());
+  const needsDiscovery = effectiveTypes.length === 0 || effectiveTypes.some((t) => !t);
   let parsedBody = null;
   try {
     if (bodyStr && bodyStr.trim()) parsedBody = JSON.parse(bodyStr);
   } catch {}
+  const hasNonEmptyBody = !(parsedBody == null || (typeof parsedBody === 'object' && !Array.isArray(parsedBody) && Object.keys(parsedBody).length === 0));
 
   const socket = await new Promise((resolve, reject) => {
     const s = net.createConnection({ host, port });
@@ -335,21 +358,24 @@ async function invokeDubboTelnet({ host, port, interfaceName, method, bodyStr, a
   });
 
   try {
-    if (!effectiveTypes.length && bodyStr && bodyStr.trim()) {
+    if (needsDiscovery && hasNonEmptyBody) {
       try {
         const lsRaw = await sendTelnetCommand(socket, `ls -l ${interfaceName}`, timeoutMs, host, port);
         const discovered = pickSignature(parseLsSignatures(lsRaw, method), parsedBody);
         if (discovered.length) effectiveTypes = discovered;
       } catch {}
     }
-    const argsStr = formatInvokeArgs(bodyStr, effectiveTypes);
+    const argsStr = formatInvokeArgs(bodyStr, effectiveTypes, paramNames);
     let raw = await sendTelnetCommand(socket, `invoke ${interfaceName}.${method}(${argsStr})`, timeoutMs, host, port);
-    if (raw.includes('No such method') && argTypes && argTypes.length) {
+    if (
+      (raw.includes('No such method') || raw.includes('Not found class') || raw.includes('ClassNotFoundException'))
+      && argTypes && argTypes.length && hasNonEmptyBody
+    ) {
       try {
         const lsRaw = await sendTelnetCommand(socket, `ls -l ${interfaceName}`, timeoutMs, host, port);
         const discovered = pickSignature(parseLsSignatures(lsRaw, method), parsedBody);
         if (discovered.length) {
-          const argsStr2 = formatInvokeArgs(bodyStr, discovered);
+          const argsStr2 = formatInvokeArgs(bodyStr, discovered, paramNames);
           raw = await sendTelnetCommand(socket, `invoke ${interfaceName}.${method}(${argsStr2})`, timeoutMs, host, port);
         }
       } catch {}
@@ -377,6 +403,7 @@ async function main() {
       method: req.method,
       bodyStr: req.body || '',
       argTypes: req.argTypes || [],
+      paramNames: req.paramNames || [],
       timeoutMs: req.timeoutMs || 10000,
     });
     process.stdout.write(JSON.stringify({ ok: true, status: 200, host: target.host, port: target.port, ...res }));

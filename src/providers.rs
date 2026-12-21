@@ -857,8 +857,8 @@ impl EndpointsProvider for HttpClientPlugin {
                 location: Location {
                     path: ep.file_path.clone(),
                     range: Range::new(
-                        Position::new(ep.line, ep.col),
-                        Position::new(ep.line, ep.col + ep.method_name.len() as u32),
+                        Position::new(ep.line, 0),
+                        Position::new(ep.line, 0),
                     ),
                 },
             })

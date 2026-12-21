@@ -491,3 +491,127 @@ Content-Type: application/json
         .url
         .starts_with("https://user-fileconvert-int.fat.yyjzt.com/fileconvert/api/convert/pdf2Image"));
 }
+
+#[test]
+fn resolves_java_dubbo_interface_method_overloads_and_param_order() {
+    let mock = MockHost::install().with_capabilities(&["project.read"]);
+    let java_src = r#"package com.jzt.zhcai.user.companyinfo;
+
+import java.util.List;
+import com.jzt.zhcai.user.companyinfo.dto.CompanyQueryReq;
+
+public interface CompanyInfoDubboApi {
+    List<Long> getTenantIdsByDzsyWaitCheck();
+
+    List<Object> getCompanyInfoByCompanyNames(List<String> companyNameList, Long storeId);
+
+    List<Object> getCompanyInfoByCompanyIds(List<Long> companyIds);
+
+    List<Object> getCompanyInfoByCompanyIds(List<Long> companyIdList, Long storeId);
+
+    Object getCompanyStoreBaseInfoAndLastQualification(CompanyQueryReq request);
+}
+"#;
+    mock.add_file(
+        "src/main/java/com/jzt/zhcai/user/companyinfo/CompanyInfoDubboApi.java",
+        java_src,
+    );
+    let inv = mock.invocation();
+    let project = inv.project().expect("mock project");
+
+    // 1. Empty args `{}`
+    let res = openidea_http_client::executor::resolve_java_dubbo_method_params(
+        &project,
+        "com.jzt.zhcai.user.companyinfo.CompanyInfoDubboApi",
+        "getTenantIdsByDzsyWaitCheck",
+        &[],
+    )
+    .expect("0-arg method should resolve");
+    assert_eq!(res.0, Vec::<String>::new());
+    assert_eq!(res.1, Vec::<String>::new());
+
+    // 2. Multi-arg with reversed JSON key order -> must return declaration order
+    let res = openidea_http_client::executor::resolve_java_dubbo_method_params(
+        &project,
+        "com.jzt.zhcai.user.companyinfo.CompanyInfoDubboApi",
+        "getCompanyInfoByCompanyNames",
+        &["storeId".to_string(), "companyNameList".to_string()],
+    )
+    .expect("multi-arg method should resolve");
+    assert_eq!(res.0, vec!["companyNameList", "storeId"]);
+    assert_eq!(res.1, vec!["java.util.List", "java.lang.Long"]);
+
+    // 3. Overloaded method: 1-arg variant
+    let res = openidea_http_client::executor::resolve_java_dubbo_method_params(
+        &project,
+        "com.jzt.zhcai.user.companyinfo.CompanyInfoDubboApi",
+        "getCompanyInfoByCompanyIds",
+        &["companyIds".to_string()],
+    )
+    .expect("1-arg overload should resolve");
+    assert_eq!(res.0, vec!["companyIds"]);
+    assert_eq!(res.1, vec!["java.util.List"]);
+
+    // 4. Overloaded method: 2-arg variant
+    let res = openidea_http_client::executor::resolve_java_dubbo_method_params(
+        &project,
+        "com.jzt.zhcai.user.companyinfo.CompanyInfoDubboApi",
+        "getCompanyInfoByCompanyIds",
+        &["companyIdList".to_string(), "storeId".to_string()],
+    )
+    .expect("2-arg overload should resolve");
+    assert_eq!(res.0, vec!["companyIdList", "storeId"]);
+    assert_eq!(res.1, vec!["java.util.List", "java.lang.Long"]);
+
+    // 5. POJO DTO argument
+    let res = openidea_http_client::executor::resolve_java_dubbo_method_params(
+        &project,
+        "com.jzt.zhcai.user.companyinfo.CompanyInfoDubboApi",
+        "getCompanyStoreBaseInfoAndLastQualification",
+        &["request".to_string()],
+    )
+    .expect("POJO arg method should resolve");
+    assert_eq!(res.0, vec!["request"]);
+    assert_eq!(
+        res.1,
+        vec!["com.jzt.zhcai.user.companyinfo.dto.CompanyQueryReq"]
+    );
+}
+
+#[test]
+fn strips_trailing_slash_comments_between_dubbo_requests() {
+    let text = r#"// Interface-Name版
+### 入参为对象-Interface-Name版
+DUBBO dubbo://10.4.9.61:16036
+Content-Type: application/json
+Interface-Name: com.jzt.zhcai.user.front.externalApi.file.api.FileConverDubboApi
+Method: addCenterWatermark
+Arg0-Type: com.jzt.zhcai.user.front.externalApi.file.dto.WatermarkDTO
+
+{
+  "Arg0-Type": {
+    "fileUrl": "https://example.com/a.pdf"
+  }
+}
+
+
+
+// Interface版
+### 入参为空-Interface版
+DUBBO dubbo://10.4.9.61:16002
+Interface: com.jzt.zhcai.user.companyinfo.CompanyInfoDubboApi
+Method: getTenantIdsByDzsyWaitCheck
+
+{
+}
+"#;
+    let doc = parse_http_document(text);
+    assert_eq!(doc.requests.len(), 2);
+    let body0 = doc.requests[0].body.as_deref().unwrap();
+    assert!(!body0.contains("// Interface版"), "trailing // comment leaked into body: {body0}");
+    let parsed: serde_json::Value = serde_json::from_str(body0).expect("body0 must be valid JSON");
+    assert_eq!(
+        parsed["Arg0-Type"]["fileUrl"].as_str(),
+        Some("https://example.com/a.pdf")
+    );
+}

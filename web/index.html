@@ -98,6 +98,11 @@
   .tbtn:hover { background: rgba(255,255,255,0.08); border-color: var(--border); }
   .tbtn.play { color: var(--ok); }
   .tbtn.stop { color: var(--err); }
+  .tbtn.stop.running {
+    background: rgba(247, 84, 100, 0.2);
+    border-color: var(--err);
+    font-weight: 600;
+  }
   .spacer { flex: 1; }
 
   /* Dual Pane: Left = Request, Right = Response (shared unified styles for HTTP/Dubbo/WS/Mock) */
@@ -109,6 +114,39 @@
     flex: 1 1 0%; min-width: 120px; min-height: 0;
     display: flex; overflow: hidden;
     background: var(--bg);
+  }
+  .pane-main {
+    flex: 1 1 0%; min-width: 0; min-height: 0;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .pane-search {
+    display: none; align-items: center; gap: 4px;
+    padding: 3px 6px; border-bottom: 1px solid var(--border);
+    background: var(--bg-elev); flex-shrink: 0;
+  }
+  .pane-search.open { display: flex; }
+  .pane-search input {
+    flex: 1; min-width: 40px; height: 21px; padding: 0 6px;
+    background: var(--bg); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 3px;
+    font-size: 11.5px; font-family: var(--font-ui); outline: none;
+  }
+  .pane-search input:focus { border-color: var(--accent); }
+  .pane-search .s-count {
+    font-size: 10.5px; color: var(--fg-muted); font-family: var(--font-mono);
+    min-width: 34px; text-align: center; user-select: none;
+  }
+  .pane-search .s-btn {
+    width: 19px; height: 19px; border: none; border-radius: 3px;
+    background: transparent; color: var(--fg-muted); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 11px;
+  }
+  .pane-search .s-btn:hover { background: rgba(255,255,255,0.1); color: var(--fg); }
+  mark.search-hl {
+    background: rgba(235, 190, 50, 0.35); color: inherit; border-radius: 2px; padding: 0 1px;
+  }
+  mark.search-hl.active {
+    background: #e69d00; color: #111; font-weight: 600;
   }
   .pane-body {
     flex: 1 1 0%; min-width: 0; overflow: auto; padding: 6px 0;
@@ -127,12 +165,15 @@
   }
   .mini-btn:hover, .mini-btn.active { background: rgba(255,255,255,0.1); color: var(--fg); }
 
-  /* Code lines with line numbers */
+  /* Code lines with non-copyable CSS ::before line numbers (WKWebView-safe) */
   .code-line { display: flex; padding: 0 10px 0 0; }
   .code-ln {
     width: 34px; text-align: right; padding-right: 10px;
-    color: var(--fg-muted); user-select: none; flex-shrink: 0; font-size: 11px;
+    color: var(--fg-muted);
+    -webkit-user-select: none; user-select: none;
+    pointer-events: none; flex-shrink: 0; font-size: 11px;
   }
+  .code-ln::before { content: attr(data-ln); }
   .code-line-txt { white-space: pre; flex: 1; }
   .c-comment { color: #7a7e85; font-style: italic; }
   .c-sep { color: #7a7e85; font-weight: 600; }
@@ -185,6 +226,10 @@
       <span>Services · HttpClient</span>
       <button class="mini-btn" id="btn-clear-all" title="清空列表">🗑</button>
     </div>
+    <div class="pane-search" id="sidebar-search-bar">
+      <input type="text" id="sidebar-search" placeholder="搜索历史请求… (Esc 关闭)" />
+      <button class="s-btn" id="sidebar-search-clear" title="关闭搜索">✕</button>
+    </div>
     <div class="tree-list" id="tree-list"></div>
   </div>
   <div class="resizer" id="resizer-sidebar" title="左右拖拽调整列表宽度"></div>
@@ -202,7 +247,16 @@
     <div class="split-panes" id="split-panes">
       <!-- Request Pane (Left) -->
       <div class="pane" id="pane-left">
-        <div class="pane-body" id="req-pane"><div class="empty">点击左侧请求或 .http 文件中的 ▶ 运行</div></div>
+        <div class="pane-main">
+          <div class="pane-search" id="req-search-bar">
+            <input type="text" id="req-search" placeholder="搜索请求内容… (Esc 关闭)" />
+            <span class="s-count" id="req-search-count"></span>
+            <button class="s-btn" id="req-search-prev" title="上一个 (Shift+Enter)">↑</button>
+            <button class="s-btn" id="req-search-next" title="下一个 (Enter)">↓</button>
+            <button class="s-btn" id="req-search-clear" title="关闭搜索">✕</button>
+          </div>
+          <div class="pane-body" id="req-pane"><div class="empty">点击左侧请求或 .http 文件中的 ▶ 运行</div></div>
+        </div>
         <div class="pane-tools">
           <button class="mini-btn" id="req-fold-btn" title="展开/折叠请求头">👁</button>
           <button class="mini-btn" id="req-wrap-btn" title="自动换行">↩</button>
@@ -215,7 +269,16 @@
 
       <!-- Response Pane (Right) -->
       <div class="pane" id="pane-right">
-        <div class="pane-body" id="resp-pane"><div class="empty">等待响应结果…</div></div>
+        <div class="pane-main">
+          <div class="pane-search" id="resp-search-bar">
+            <input type="text" id="resp-search" placeholder="搜索响应内容（支持全文检索，Esc 关闭）…" />
+            <span class="s-count" id="resp-search-count"></span>
+            <button class="s-btn" id="resp-search-prev" title="上一个 (Shift+Enter)">↑</button>
+            <button class="s-btn" id="resp-search-next" title="下一个 (Enter)">↓</button>
+            <button class="s-btn" id="resp-search-clear" title="关闭搜索">✕</button>
+          </div>
+          <div class="pane-body" id="resp-pane"><div class="empty">等待响应结果…</div></div>
+        </div>
         <div class="pane-tools">
           <button class="mini-btn" id="resp-fold-btn" title="展开/折叠响应头">👁</button>
           <button class="mini-btn" id="resp-wrap-btn" title="自动换行">↩</button>
@@ -257,6 +320,18 @@
   let reqHeadersOpen = false;
   let respHeadersOpen = false;
   let previewMode = false;
+  const DEFAULT_DISPLAY_CHARS = 65536;
+  const DEFAULT_DISPLAY_LINES = 800;
+  const MAX_PRETTY_BYTES = 128 * 1024;
+  const MAX_LINE_CHARS = 2000;
+  let respDisplayChars = DEFAULT_DISPLAY_CHARS;
+  let respDisplayLines = DEFAULT_DISPLAY_LINES;
+  let activePane = 'resp'; // 'sidebar' | 'req' | 'resp'
+  let sidebarQuery = '';
+  let reqSearchQuery = '';
+  let reqSearchIdx = 0;
+  let respSearchQuery = '';
+  let respSearchIdx = 0;
 
   function post(msg) {
     if (window.openidea && window.openidea.postMessage) {
@@ -283,12 +358,15 @@
 
   function renderLines(paneEl, htmlLines) {
     paneEl.innerHTML = htmlLines.map((html, idx) =>
-      `<div class="code-line"><span class="code-ln">${idx + 1}</span><span class="code-line-txt">${html}</span></div>`
+      `<div class="code-line"><span class="code-ln" data-ln="${idx + 1}"></span><span class="code-line-txt">${html}</span></div>`
     ).join('');
   }
 
   function currentRecord() {
     if (selectedKind !== 'http') return null;
+    if (state.latestResponse && (!selectedId || state.latestResponse.id === selectedId)) {
+      return state.latestResponse;
+    }
     if (selectedId) {
       const found = (state.history || []).find(h => h.id === selectedId);
       if (found) return found;
@@ -296,10 +374,191 @@
     return state.latestResponse || (state.history || [])[0] || null;
   }
 
+  function formatJsonPrimitiveHtml(val) {
+    if (typeof val === 'string') {
+      const s = JSON.stringify(val);
+      return `<span class="c-json-s">${esc(s.length > MAX_LINE_CHARS ? s.slice(0, MAX_LINE_CHARS) + '…"' : s)}</span>`;
+    }
+    return `<span class="c-json-n">${esc(String(val))}</span>`;
+  }
+
+  // Bounded pretty JSON formatter: always produces readable 2-space indented, syntax-highlighted
+  // JSON even for multi-MB responses, stopping immediately once `maxLines` is reached (<10ms).
+  function appendBoundedPrettyJson(outLines, parsed, maxLines) {
+    let added = 0;
+    let truncated = false;
+    function pushLine(html) {
+      if (added >= maxLines) { truncated = true; return false; }
+      outLines.push(html);
+      added++;
+      return true;
+    }
+    function emit(val, indent, prefix, suffix) {
+      if (truncated) return;
+      const pad = '  '.repeat(indent);
+      if (val === null || typeof val !== 'object') {
+        pushLine(`${pad}${prefix}${formatJsonPrimitiveHtml(val)}${suffix}`);
+        return;
+      }
+      if (Array.isArray(val)) {
+        if (val.length === 0) {
+          pushLine(`${pad}${prefix}[]${suffix}`);
+          return;
+        }
+        if (!pushLine(`${pad}${prefix}[`)) return;
+        for (let i = 0; i < val.length; i++) {
+          if (truncated) return;
+          emit(val[i], indent + 1, '', i < val.length - 1 ? ',' : '');
+        }
+        pushLine(`${pad}]${suffix}`);
+        return;
+      }
+      const keys = Object.keys(val);
+      if (keys.length === 0) {
+        pushLine(`${pad}${prefix}{}${suffix}`);
+        return;
+      }
+      if (!pushLine(`${pad}${prefix}{`)) return;
+      for (let i = 0; i < keys.length; i++) {
+        if (truncated) return;
+        const k = keys[i];
+        const keyHtml = `<span class="c-json-k">${esc(JSON.stringify(k))}</span>: `;
+        emit(val[k], indent + 1, keyHtml, i < keys.length - 1 ? ',' : '');
+      }
+      pushLine(`${pad}}${suffix}`);
+    }
+    emit(parsed, 0, '', '');
+    return { added, truncated };
+  }
+
+  function appendSafeBodyLines(outLines, rawText, isJson, maxChars, maxLines, totalSizeBytes, allowExpand, searchQuery) {
+    const rawLen = rawText.length;
+    const trimmed = rawText.trim();
+    const looksJson = isJson || trimmed.startsWith('{') || trimmed.startsWith('[');
+    let parsedJson = undefined;
+    if (looksJson) {
+      try { parsedJson = JSON.parse(rawText); } catch {}
+    }
+
+    let added = 0;
+    let truncated = false;
+    if (parsedJson !== undefined) {
+      const res = appendBoundedPrettyJson(outLines, parsedJson, maxLines);
+      added = res.added;
+      truncated = res.truncated;
+    } else {
+      let formatted = rawText;
+      if (formatted.length > maxChars) {
+        formatted = formatted.slice(0, maxChars);
+        truncated = true;
+      }
+      const rawLines = formatted.split('\n');
+      for (let i = 0; i < rawLines.length; i++) {
+        const line = rawLines[i];
+        if (line.length <= MAX_LINE_CHARS) {
+          if (added >= maxLines) { truncated = true; break; }
+          outLines.push(esc(line));
+          added++;
+        } else {
+          for (let off = 0; off < line.length; off += MAX_LINE_CHARS) {
+            if (added >= maxLines) { truncated = true; break; }
+            outLines.push(esc(line.slice(off, off + MAX_LINE_CHARS)));
+            added++;
+          }
+          if (truncated) break;
+        }
+      }
+    }
+
+    if (truncated) {
+      const expandBtn = allowExpand
+        ? ` <span class="c-fold" data-action="expand-resp">[展开更多 +800行]</span>`
+        : '';
+      outLines.push(
+        `<span class="c-comment">// ... 响应内容较大（${fmtSize(totalSizeBytes || rawLen)}），已按 JSON 格式化展示前 ${added} 行以防卡顿；点击右侧「复制」或「保存」可获取完整内容</span>${expandBtn}`
+      );
+      // Full-body search preview when user searches inside a truncated large response
+      const q = (searchQuery || '').trim();
+      if (q) {
+        const qLow = q.toLowerCase();
+        const rawLow = rawText.toLowerCase();
+        const matches = [];
+        let pos = 0;
+        while (matches.length < 100) {
+          const hit = rawLow.indexOf(qLow, pos);
+          if (hit === -1) break;
+          const s = Math.max(0, hit - 40);
+          const e = Math.min(rawText.length, hit + q.length + 60);
+          matches.push(`@${hit}: ${s > 0 ? '…' : ''}${rawText.slice(s, e).replace(/\s+/g, ' ')}${e < rawText.length ? '…' : ''}`);
+          pos = hit + q.length;
+        }
+        if (matches.length > 0) {
+          outLines.push('');
+          outLines.push(`<span class="c-comment">// 全文检索命中（展示前 ${matches.length} 条）:</span>`);
+          for (const m of matches) outLines.push(esc(m));
+        }
+      }
+    }
+  }
+
+  function applyPaneSearchHighlight(paneEl, countEl, query, curIdx) {
+    const q = (query || '').trim();
+    if (!q) {
+      if (countEl) countEl.textContent = '';
+      return 0;
+    }
+    const qLow = q.toLowerCase();
+    const marks = [];
+    const txts = paneEl.querySelectorAll('.code-line-txt');
+    for (const el of txts) {
+      if (!el.textContent || el.textContent.toLowerCase().indexOf(qLow) === -1) continue;
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      let n;
+      while ((n = walker.nextNode())) {
+        if (n.nodeValue && n.nodeValue.toLowerCase().indexOf(qLow) !== -1) nodes.push(n);
+      }
+      for (const textNode of nodes) {
+        const val = textNode.nodeValue;
+        const low = val.toLowerCase();
+        const frag = document.createDocumentFragment();
+        let last = 0;
+        let idx;
+        while ((idx = low.indexOf(qLow, last)) !== -1) {
+          if (idx > last) frag.appendChild(document.createTextNode(val.slice(last, idx)));
+          const mk = document.createElement('mark');
+          mk.className = 'search-hl';
+          mk.textContent = val.slice(idx, idx + q.length);
+          frag.appendChild(mk);
+          marks.push(mk);
+          last = idx + q.length;
+        }
+        if (last < val.length) frag.appendChild(document.createTextNode(val.slice(last)));
+        textNode.parentNode.replaceChild(frag, textNode);
+      }
+    }
+    if (marks.length === 0) {
+      if (countEl) countEl.textContent = '0/0';
+      return 0;
+    }
+    const safeIdx = ((curIdx % marks.length) + marks.length) % marks.length;
+    marks[safeIdx].classList.add('active');
+    marks[safeIdx].scrollIntoView({ block: 'center', inline: 'nearest' });
+    if (countEl) countEl.textContent = `${safeIdx + 1}/${marks.length}`;
+    return marks.length;
+  }
+
   function renderSidebar() {
     const list = document.getElementById('tree-list');
-    let html = `<div class="tree-root">▾ API HttpClient</div>`;
-    const hist = state.history || [];
+    const q = sidebarQuery.trim().toLowerCase();
+    const allHist = state.history || [];
+    const hist = q
+      ? allHist.filter(h => {
+          const hay = `${h.request_title || ''} ${h.url || ''} ${h.method || ''} ${h.protocol || ''} ${h.status || ''} ${h.error || ''}`.toLowerCase();
+          return hay.includes(q);
+        })
+      : allHist;
+    let html = `<div class="tree-root">▾ API HttpClient${q ? ` (${hist.length}/${allHist.length})` : ''}</div>`;
     const cur = currentRecord();
 
     for (const h of hist) {
@@ -382,6 +641,34 @@
       return;
     }
 
+    if (state.running && state.runningInfo && selectedKind === 'http' && (!selectedId || selectedId === '__running__')) {
+      const ri = state.runningInfo;
+      const reqBody = ri.body || '';
+      const reqSize = new Blob([reqBody]).size;
+      const reqLines = [
+        `<span class="c-comment">// 大小: ${fmtSize(reqSize)}</span>`,
+        `<span class="c-sep">### ${esc(ri.title || ri.url)}</span>`,
+        `<span class="c-method">DUBBO</span> <span class="c-url">${esc(ri.url)}</span>`
+      ];
+      if (ri.headers && ri.headers.length) {
+        for (const [k, v] of ri.headers) {
+          reqLines.push(`<span class="c-hdr-k">${esc(k)}</span>: <span class="c-hdr-v">${esc(v)}</span>`);
+        }
+      }
+      if (reqBody.trim()) {
+        reqLines.push('');
+        appendSafeBodyLines(reqLines, reqBody, true, DEFAULT_DISPLAY_CHARS, DEFAULT_DISPLAY_LINES, reqSize, false, reqSearchQuery);
+      }
+      renderLines(reqPane, reqLines);
+      applyPaneSearchHighlight(reqPane, document.getElementById('req-search-count'), reqSearchQuery, reqSearchIdx);
+      renderLines(respPane, [
+        `<span class="c-comment">// ⏳ 正在执行 Dubbo 请求…（可点击上方「■ 停止」立即中止）</span>`,
+        `<span class="c-sep">### ${esc(ri.title || ri.url)}</span>`,
+        `<span class="c-method">DUBBO</span> <span class="c-url">${esc(ri.method || ri.url)}</span>`
+      ]);
+      return;
+    }
+
     const r = currentRecord();
     if (!r) {
       reqPane.innerHTML = '<div class="empty">点击 .http 文件中的 ▶ 发起 HTTP / Dubbo / WebSocket 请求</div>';
@@ -411,13 +698,10 @@
     }
     if (reqBody.trim()) {
       reqLines.push('');
-      let prettyReq = reqBody;
-      try { prettyReq = JSON.stringify(JSON.parse(reqBody), null, 2); } catch {}
-      for (const l of prettyReq.split('\n')) {
-        reqLines.push(highlightJsonLine(l));
-      }
+      appendSafeBodyLines(reqLines, reqBody, true, DEFAULT_DISPLAY_CHARS, DEFAULT_DISPLAY_LINES, reqSize, false, reqSearchQuery);
     }
     renderLines(reqPane, reqLines);
+    applyPaneSearchHighlight(reqPane, document.getElementById('req-search-count'), reqSearchQuery, reqSearchIdx);
 
     // RIGHT PANE: Response Details (jufeng98/HttpClient style)
     const canRichPreview = (r.preview_kind === 'image' && r.body_base64)
@@ -459,13 +743,16 @@
         respLines.push(`<span class="c-err">${esc(l)}</span>`);
       }
     } else if (r.body_text != null) {
-      let formatted = r.body_text;
-      if (r.preview_kind === 'json') {
-        try { formatted = JSON.stringify(JSON.parse(r.body_text), null, 2); } catch {}
-      }
-      for (const l of formatted.split('\n')) {
-        respLines.push(r.preview_kind === 'json' ? highlightJsonLine(l) : esc(l));
-      }
+      appendSafeBodyLines(
+        respLines,
+        r.body_text,
+        r.preview_kind === 'json',
+        respDisplayChars,
+        respDisplayLines,
+        r.size_bytes,
+        true,
+        respSearchQuery
+      );
     } else {
       respLines.push(`<span class="c-comment">// [Binary ${esc(r.content_type)}, ${fmtSize(r.size_bytes)}]</span>`);
     }
@@ -485,6 +772,7 @@
       }
     }
     renderLines(respPane, respLines);
+    applyPaneSearchHighlight(respPane, document.getElementById('resp-search-count'), respSearchQuery, respSearchIdx);
   }
 
   function renderCookies() {
@@ -509,9 +797,24 @@
     el.innerHTML = html;
   }
 
+  let pollTimer = null;
+  function syncPolling() {
+    const stopBtn = document.getElementById('btn-stop');
+    if (stopBtn) stopBtn.classList.toggle('running', !!state.running);
+    if (state.running) {
+      if (!pollTimer) {
+        pollTimer = setInterval(() => post({ op: 'poll-active' }), 120);
+      }
+    } else if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
   function render() {
     const envEl = document.getElementById('env-pill-text');
     if (envEl) envEl.textContent = state.activeEnv || '无环境';
+    syncPolling();
     renderEnvPopover();
     renderSidebar();
     renderDualPanes();
@@ -573,13 +876,25 @@
     selectedKind = it.dataset.kind;
     selectedId = it.dataset.id;
     previewMode = false;
-    if (selectedKind === 'http') post({ op: 'select-history', id: selectedId });
-    render();
+    respDisplayChars = DEFAULT_DISPLAY_CHARS;
+    respDisplayLines = DEFAULT_DISPLAY_LINES;
+    if (selectedKind === 'http') {
+      renderSidebar();
+      post({ op: 'select-history', id: selectedId });
+    } else {
+      render();
+    }
   });
 
   document.addEventListener('click', e => {
     const fold = e.target.closest('.c-fold');
     if (!fold) return;
+    if (fold.dataset.action === 'expand-resp') {
+      respDisplayChars += 65536;
+      respDisplayLines += 800;
+      renderDualPanes();
+      return;
+    }
     if (fold.dataset.toggle === 'req-hdrs') reqHeadersOpen = !reqHeadersOpen;
     if (fold.dataset.toggle === 'resp-hdrs') respHeadersOpen = !respHeadersOpen;
     renderDualPanes();
@@ -607,6 +922,120 @@
   document.getElementById('btn-cookies-toggle').onclick = () => document.getElementById('cookies-drawer').classList.toggle('open');
   document.getElementById('btn-close-cookies').onclick = () => document.getElementById('cookies-drawer').classList.remove('open');
   document.getElementById('btn-clear-cookies').onclick = () => post({ op: 'clear-cookies' });
+
+  // Search bar event bindings (all 3 panes — hidden by default, opened via Cmd/Ctrl+F, closed via ✕ or Esc)
+  const sidebarSearchBar = document.getElementById('sidebar-search-bar');
+  const sidebarSearchEl = document.getElementById('sidebar-search');
+  const reqSearchBar = document.getElementById('req-search-bar');
+  const reqSearchEl = document.getElementById('req-search');
+  const respSearchBar = document.getElementById('resp-search-bar');
+  const respSearchEl = document.getElementById('resp-search');
+
+  // Track whichever of the 3 panes the user is interacting with or hovering over
+  const setActivePane = (pane) => { activePane = pane; };
+  const sidebarContainer = document.getElementById('sidebar');
+  const paneLeftContainer = document.getElementById('pane-left');
+  const paneRightContainer = document.getElementById('pane-right');
+  for (const [el, name] of [[sidebarContainer, 'sidebar'], [paneLeftContainer, 'req'], [paneRightContainer, 'resp']]) {
+    el.addEventListener('mousedown', () => setActivePane(name));
+    el.addEventListener('focusin', () => setActivePane(name));
+    el.addEventListener('mouseenter', () => {
+      const ae = document.activeElement;
+      if (!ae || ae.tagName !== 'INPUT') setActivePane(name);
+    });
+  }
+
+  function openPaneSearch(pane) {
+    const map = {
+      sidebar: [sidebarSearchBar, sidebarSearchEl],
+      req: [reqSearchBar, reqSearchEl],
+      resp: [respSearchBar, respSearchEl],
+    };
+    const [bar, input] = map[pane] || map.resp;
+    bar.classList.add('open');
+    input.focus();
+    input.select();
+  }
+
+  function closePaneSearch(pane) {
+    if (pane === 'sidebar') {
+      sidebarQuery = '';
+      sidebarSearchEl.value = '';
+      sidebarSearchBar.classList.remove('open');
+      renderSidebar();
+    } else if (pane === 'req') {
+      reqSearchQuery = '';
+      reqSearchIdx = 0;
+      reqSearchEl.value = '';
+      reqSearchBar.classList.remove('open');
+      renderDualPanes();
+    } else if (pane === 'resp') {
+      respSearchQuery = '';
+      respSearchIdx = 0;
+      respSearchEl.value = '';
+      respSearchBar.classList.remove('open');
+      renderDualPanes();
+    }
+  }
+
+  window.addEventListener('keydown', e => {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      e.stopPropagation();
+      openPaneSearch(activePane);
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (document.activeElement === sidebarSearchEl || (activePane === 'sidebar' && sidebarSearchBar.classList.contains('open'))) {
+        e.preventDefault();
+        closePaneSearch('sidebar');
+      } else if (document.activeElement === reqSearchEl || (activePane === 'req' && reqSearchBar.classList.contains('open'))) {
+        e.preventDefault();
+        closePaneSearch('req');
+      } else if (document.activeElement === respSearchEl || (activePane === 'resp' && respSearchBar.classList.contains('open'))) {
+        e.preventDefault();
+        closePaneSearch('resp');
+      }
+    }
+  }, true);
+
+  sidebarSearchEl.addEventListener('input', e => {
+    sidebarQuery = e.target.value;
+    renderSidebar();
+  });
+  document.getElementById('sidebar-search-clear').onclick = () => closePaneSearch('sidebar');
+
+  reqSearchEl.addEventListener('input', e => {
+    reqSearchQuery = e.target.value;
+    reqSearchIdx = 0;
+    renderDualPanes();
+  });
+  reqSearchEl.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      reqSearchIdx += e.shiftKey ? -1 : 1;
+      renderDualPanes();
+    }
+  });
+  document.getElementById('req-search-prev').onclick = () => { reqSearchIdx -= 1; renderDualPanes(); };
+  document.getElementById('req-search-next').onclick = () => { reqSearchIdx += 1; renderDualPanes(); };
+  document.getElementById('req-search-clear').onclick = () => closePaneSearch('req');
+
+  respSearchEl.addEventListener('input', e => {
+    respSearchQuery = e.target.value;
+    respSearchIdx = 0;
+    renderDualPanes();
+  });
+  respSearchEl.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      respSearchIdx += e.shiftKey ? -1 : 1;
+      renderDualPanes();
+    }
+  });
+  document.getElementById('resp-search-prev').onclick = () => { respSearchIdx -= 1; renderDualPanes(); };
+  document.getElementById('resp-search-next').onclick = () => { respSearchIdx += 1; renderDualPanes(); };
+  document.getElementById('resp-search-clear').onclick = () => closePaneSearch('resp');
 
   // Mini side toolbar actions
   const reqPane = document.getElementById('req-pane');
@@ -651,11 +1080,18 @@
         const msg = JSON.parse(raw);
         if (msg.type === 'state') {
           const prevLatestId = state.latestResponse ? state.latestResponse.id : null;
+          const wasRunning = !!state.running;
           state = msg;
-          if (msg.latestResponse && msg.latestResponse.id !== prevLatestId) {
+          if (msg.running && !wasRunning) {
+            selectedKind = 'http';
+            selectedId = '__running__';
+            previewMode = false;
+          } else if (msg.latestResponse && msg.latestResponse.id !== prevLatestId) {
             selectedKind = 'http';
             selectedId = msg.latestResponse.id;
             previewMode = false;
+            respDisplayChars = DEFAULT_DISPLAY_CHARS;
+            respDisplayLines = DEFAULT_DISPLAY_LINES;
           }
           render();
         }

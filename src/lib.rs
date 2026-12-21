@@ -14,7 +14,8 @@ use crate::cookies::CookieJar;
 use crate::curl::{curl_to_http, request_to_curl};
 use crate::env::LoadedEnvironments;
 use crate::executor::{
-    connect_websocket, execute_http_request, load_environments, resolve_run_targets,
+    ActiveDubbo, ExecutionOutcome, cancelled_dubbo_record, connect_websocket,
+    execute_request_nonblocking, finish_dubbo_output, load_environments, resolve_run_targets,
     start_mock_server,
 };
 use crate::model::*;
@@ -37,6 +38,35 @@ const STORAGE_ACTIVE_ENV: &str = "active_env_v1";
 const STORAGE_HISTORY: &str = "history_v1";
 const VIEW_ID: &str = "http-client";
 const EDITOR_VIEW_ID: &str = "http-editor";
+const MAX_MEMORY_BODY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_STORAGE_BODY_BYTES: usize = 64 * 1024;
+
+fn truncate_utf8_in_place(s: &mut String, max_bytes: usize, suffix: &str) {
+    if s.len() <= max_bytes {
+        return;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+    s.push_str(suffix);
+}
+
+fn truncate_record_body(rec: &mut HttpResponseRecord, max_bytes: usize) {
+    if let Some(body) = rec.body_text.as_mut() {
+        truncate_utf8_in_place(
+            body,
+            max_bytes,
+            "\n... [truncated]",
+        );
+    }
+    if let Some(b64) = rec.body_base64.as_ref() {
+        if b64.len() > max_bytes {
+            rec.body_base64 = None;
+        }
+    }
+}
 
 const DUBBO_SCRIPT_JS: &str = include_str!("../scripts/dubbo-invoke.mjs");
 const MOCK_SCRIPT_JS: &str = include_str!("../scripts/mock-server.mjs");
@@ -64,6 +94,7 @@ pub struct HttpClientPlugin {
     pub ws_url: Option<String>,
     pub ws_messages: Vec<WsMessage>,
     pub mock_servers: Vec<ActiveMock>,
+    pub active_dubbo: Option<ActiveDubbo>,
     pub last_http_file_path: Option<String>,
     pub last_executed: Option<(HttpDocument, HttpRequestBlock, String)>,
     pub executed_specs: HashMap<String, (HttpDocument, HttpRequestBlock, String)>,
@@ -84,7 +115,13 @@ impl HttpClientPlugin {
             }
         }
         if let Ok(Some(raw)) = host::storage::get(STORAGE_HISTORY) {
-            self.history = serde_json::from_str(&raw).unwrap_or_default();
+            let mut loaded: Vec<HttpResponseRecord> =
+                serde_json::from_str(&raw).unwrap_or_default();
+            for rec in &mut loaded {
+                truncate_record_body(rec, MAX_STORAGE_BODY_BYTES);
+            }
+            loaded.truncate(30);
+            self.history = loaded;
             self.latest_response = self.history.first().cloned();
         }
     }
@@ -98,8 +135,17 @@ impl HttpClientPlugin {
             STORAGE_ACTIVE_ENV,
             self.active_env.as_deref().unwrap_or(""),
         );
-        // Keep last 50 history entries
-        let trimmed: Vec<&HttpResponseRecord> = self.history.iter().take(50).collect();
+        // Keep last 30 history entries with bounded bodies so storage never bloats or stalls IPC
+        let trimmed: Vec<HttpResponseRecord> = self
+            .history
+            .iter()
+            .take(30)
+            .map(|r| {
+                let mut copy = r.clone();
+                truncate_record_body(&mut copy, MAX_STORAGE_BODY_BYTES);
+                copy
+            })
+            .collect();
         if let Ok(h) = serde_json::to_string(&trimmed) {
             let _ = host::storage::set(STORAGE_HISTORY, &h);
         }
@@ -270,14 +316,50 @@ impl HttpClientPlugin {
     }
 
     fn push_state_to_webview(&self) {
+        // Only send lightweight metadata for the sidebar history list; full body is sent solely
+        // in `latestResponse` (the active/selected record) to prevent multi-MB IPC stalls.
+        let history_summaries: Vec<serde_json::Value> = self
+            .history
+            .iter()
+            .take(30)
+            .map(|h| {
+                serde_json::json!({
+                    "id": h.id,
+                    "timestamp_ms": h.timestamp_ms,
+                    "request_title": h.request_title,
+                    "protocol": h.protocol,
+                    "method": h.method,
+                    "url": h.url,
+                    "status": h.status,
+                    "status_text": h.status_text,
+                    "elapsed_ms": h.elapsed_ms,
+                    "size_bytes": h.size_bytes,
+                    "preview_kind": h.preview_kind,
+                    "error": h.error,
+                })
+            })
+            .collect();
+        let running_info = self.active_dubbo.as_ref().map(|a| {
+            serde_json::json!({
+                "title": a.req.display_title(),
+                "url": a.resolved_url,
+                "method": format!("{}#{}", a.interface_name, a.method),
+                "headers": a.resolved_headers,
+                "body": a.body_display,
+                "startMs": a.start_ms,
+                "elapsedMs": current_millis().saturating_sub(a.start_ms),
+            })
+        });
         let payload = serde_json::json!({
             "type": "state",
             "activeEnv": self.active_env,
             "envNames": self.cached_envs.env_names,
             "envVars": self.cached_env_vars,
             "globalVars": self.global_vars,
+            "running": self.active_dubbo.is_some(),
+            "runningInfo": running_info,
             "latestResponse": self.latest_response,
-            "history": self.history.iter().take(30).collect::<Vec<_>>(),
+            "history": history_summaries,
             "cookies": self.cookie_jar.entries,
             "ws": {
                 "connected": self.ws_conn.is_some(),
@@ -287,9 +369,15 @@ impl HttpClientPlugin {
             "mocks": self.mock_servers.iter().map(|m| &m.info).collect::<Vec<_>>(),
             "endpointsCount": self.api_index.endpoints.len(),
         });
-        let s = payload.to_string();
-        let _ = host::post_view_message(VIEW_ID, &s);
-        let _ = host::post_view_message(EDITOR_VIEW_ID, &s);
+        let _ = host::post_view_message(VIEW_ID, &payload.to_string());
+
+        // Editor view only needs environment state — never blast response bodies to it.
+        let editor_payload = serde_json::json!({
+            "type": "state",
+            "activeEnv": self.active_env,
+            "envNames": self.cached_envs.env_names,
+        });
+        let _ = host::post_view_message(EDITOR_VIEW_ID, &editor_payload.to_string());
     }
 
     fn run_single_block(
@@ -361,10 +449,13 @@ impl HttpClientPlugin {
             RequestKind::Http | RequestKind::Dubbo => {
                 if req.kind == RequestKind::Dubbo {
                     self.stage_helper_scripts();
+                    if let Some(prev) = self.active_dubbo.take() {
+                        let _ = prev.child.kill();
+                    }
                 }
                 self.last_executed = Some((doc.clone(), req.clone(), file_path.to_string()));
                 let _task = host::begin_task(&format!("Running {}", req.display_title()), true);
-                let rec = match execute_http_request(
+                match execute_request_nonblocking(
                     doc,
                     req,
                     file_path,
@@ -373,11 +464,25 @@ impl HttpClientPlugin {
                     &mut self.global_vars,
                     &mut self.cookie_jar,
                 ) {
-                    Ok(r) => r,
+                    Ok(ExecutionOutcome::RunningDubbo(active)) => {
+                        self.active_dubbo = Some(active);
+                        let _ = host::reveal_view(VIEW_ID);
+                        self.push_state_to_webview();
+                        Ok(())
+                    }
+                    Ok(ExecutionOutcome::Completed(rec)) => {
+                        self.record_completed_response(
+                            rec,
+                            doc.clone(),
+                            req.clone(),
+                            file_path.to_string(),
+                        );
+                        Ok(())
+                    }
                     Err(e) => {
                         let err_msg = e.to_string();
                         let now = current_millis();
-                        HttpResponseRecord {
+                        let rec = HttpResponseRecord {
                             id: format!("req-{now}"),
                             timestamp_ms: now,
                             request_title: req.display_title(),
@@ -415,22 +520,75 @@ impl HttpClientPlugin {
                             logs: vec![err_msg.clone()],
                             saved_file: None,
                             error: Some(err_msg),
-                        }
+                        };
+                        self.record_completed_response(
+                            rec,
+                            doc.clone(),
+                            req.clone(),
+                            file_path.to_string(),
+                        );
+                        Ok(())
                     }
-                };
-                self.executed_specs.insert(
-                    rec.id.clone(),
-                    (doc.clone(), req.clone(), file_path.to_string()),
-                );
-                self.latest_response = Some(rec.clone());
-                self.history.insert(0, rec.clone());
-                self.save_persisted_state();
-                let _ = host::reveal_view(VIEW_ID);
-                self.push_state_to_webview();
-                if let Some(err) = &rec.error {
-                    host::notify(NotificationLevel::Error, &rec.request_title, err);
                 }
-                Ok(())
+            }
+        }
+    }
+
+    fn record_completed_response(
+        &mut self,
+        mut rec: HttpResponseRecord,
+        doc: HttpDocument,
+        req: HttpRequestBlock,
+        file_path: String,
+    ) {
+        truncate_record_body(&mut rec, MAX_MEMORY_BODY_BYTES);
+        self.executed_specs.insert(rec.id.clone(), (doc, req, file_path));
+        self.latest_response = Some(rec.clone());
+        self.history.insert(0, rec.clone());
+        if self.history.len() > 50 {
+            self.history.truncate(50);
+        }
+        self.save_persisted_state();
+        let _ = host::reveal_view(VIEW_ID);
+        self.push_state_to_webview();
+        if let Some(err) = &rec.error {
+            host::notify(NotificationLevel::Error, &rec.request_title, err);
+        }
+    }
+
+    fn poll_active_dubbo(&mut self) {
+        let Some(active) = self.active_dubbo.as_mut() else {
+            return;
+        };
+        match active.child.poll(262_144) {
+            Ok(chunk) => {
+                if !chunk.stdout.is_empty() {
+                    active.stdout_buf.push_str(&chunk.stdout);
+                }
+                if !chunk.stderr.is_empty() {
+                    active.stderr_buf.push_str(&chunk.stderr);
+                }
+                if chunk.status.is_some() {
+                    let active = self.active_dubbo.take().unwrap();
+                    let rec = finish_dubbo_output(&active);
+                    self.record_completed_response(rec, active.doc, active.req, active.file_path);
+                } else if current_millis().saturating_sub(active.start_ms)
+                    > (active.timeout_ms as u64 + 5_000)
+                {
+                    let active = self.active_dubbo.take().unwrap();
+                    let _ = active.child.kill();
+                    let rec = cancelled_dubbo_record(
+                        &active,
+                        &format!("Dubbo 请求超时（>{}ms）", active.timeout_ms),
+                    );
+                    self.record_completed_response(rec, active.doc, active.req, active.file_path);
+                }
+            }
+            Err(err) => {
+                let active = self.active_dubbo.take().unwrap();
+                let _ = active.child.kill();
+                let rec = cancelled_dubbo_record(&active, &format!("Dubbo 进程读取异常: {err}"));
+                self.record_completed_response(rec, active.doc, active.req, active.file_path);
             }
         }
     }
@@ -928,7 +1086,18 @@ impl Views for HttpClientPlugin {
                         }
                     }
                 }
+                "poll-active" => {
+                    self.poll_active_dubbo();
+                    self.poll_mock_logs();
+                }
                 "editor-stop" => {
+                    if let Some(active) = self.active_dubbo.take() {
+                        let _ = active.child.kill();
+                        let title = active.req.display_title();
+                        let rec = cancelled_dubbo_record(&active, "已手动停止 Dubbo 请求");
+                        self.record_completed_response(rec, active.doc, active.req, active.file_path);
+                        host::notify(NotificationLevel::Info, &title, "已手动停止请求");
+                    }
                     if let Some(ws) = self.ws_conn.take() {
                         let _ = ws.close();
                         self.ws_messages.push(WsMessage {

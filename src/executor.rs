@@ -9,6 +9,409 @@ use openidea_plugin::host::{self, Command, Project, WebSocket, WebSocketRequest}
 use openidea_plugin::{Error, HttpRequest};
 use std::collections::HashMap;
 
+/// Handle for a running non-blocking Dubbo invocation so the user can cancel it at any time.
+pub struct ActiveDubbo {
+    pub child: host::Child,
+    pub stdout_buf: String,
+    pub stderr_buf: String,
+    pub logs: Vec<String>,
+    pub start_ms: u64,
+    pub timeout_ms: u32,
+    pub doc: HttpDocument,
+    pub req: HttpRequestBlock,
+    pub file_path: String,
+    pub resolved_url: String,
+    pub resolved_headers: Vec<(String, String)>,
+    pub body_display: Option<String>,
+    pub interface_name: String,
+    pub method: String,
+}
+
+pub enum ExecutionOutcome {
+    Completed(HttpResponseRecord),
+    RunningDubbo(ActiveDubbo),
+}
+
+/// Execute a single HTTP request synchronously, or start a Dubbo request non-blockingly so it can
+/// be stopped immediately via `ActiveDubbo::child.kill()`.
+#[allow(clippy::too_many_arguments)]
+pub fn execute_request_nonblocking(
+    doc: &HttpDocument,
+    req: &HttpRequestBlock,
+    file_path: &str,
+    project: Option<&Project>,
+    active_env: Option<&str>,
+    global_vars: &mut HashMap<String, String>,
+    cookie_jar: &mut CookieJar,
+) -> Result<ExecutionOutcome, Error> {
+    if req.kind == RequestKind::Dubbo {
+        let envs = load_environments(project, file_path);
+        let active = start_dubbo_async(
+            doc,
+            req,
+            file_path,
+            project,
+            &envs,
+            active_env,
+            global_vars,
+        )?;
+        return Ok(ExecutionOutcome::RunningDubbo(active));
+    }
+    let rec = execute_http_request(
+        doc,
+        req,
+        file_path,
+        project,
+        active_env,
+        global_vars,
+        cookie_jar,
+    )?;
+    Ok(ExecutionOutcome::Completed(rec))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_dubbo_async(
+    doc: &HttpDocument,
+    req: &HttpRequestBlock,
+    file_path: &str,
+    project: Option<&Project>,
+    envs: &LoadedEnvironments,
+    active_env: Option<&str>,
+    global_vars: &mut HashMap<String, String>,
+) -> Result<ActiveDubbo, Error> {
+    let root = project
+        .and_then(|p| p.root().ok())
+        .unwrap_or_else(|| ".".to_string());
+    let history_folder = format!("{}/.idea/httpRequests", root.trim_end_matches('/'));
+    let effective_env = req.directive_value("env").or(active_env);
+    let (shared_env, public_env, private_env) = envs.vars_for_env(effective_env);
+
+    let mut var_ctx = VariableContext::new(root.clone(), history_folder);
+    var_ctx.shared_env = shared_env.clone();
+    var_ctx.public_env = public_env.clone();
+    var_ctx.private_env = private_env.clone();
+    var_ctx.global_vars = global_vars.clone();
+
+    let read_bytes = |p: &str| -> Option<Vec<u8>> {
+        let proj = project?;
+        let rel = resolve_relative_to_file(&root, file_path, p);
+        proj.read_bytes(&rel).ok().or_else(|| proj.read_bytes(p).ok())
+    };
+
+    for fv in &doc.variables {
+        let val = var_ctx.substitute(&fv.value, &read_bytes);
+        var_ctx.file_vars.insert(fv.name.clone(), val);
+    }
+
+    let mut env_merged = shared_env;
+    env_merged.extend(public_env);
+    env_merged.extend(private_env);
+
+    let mut initial_headers: Vec<(String, String)> = req
+        .headers
+        .iter()
+        .map(|h| (h.name.clone(), h.value.clone()))
+        .collect();
+    let initial_body = req.body.clone().unwrap_or_default();
+
+    let mut js_ctx = JsRuntimeContext {
+        global_vars: global_vars.clone(),
+        request_vars: HashMap::new(),
+        env_vars: env_merged,
+        request_headers: initial_headers.clone(),
+        request_body: var_ctx.substitute(&initial_body, &read_bytes),
+        ..Default::default()
+    };
+
+    for script in &doc.global_scripts {
+        execute_js(&script.code, &mut js_ctx);
+    }
+    for script in &req.pre_scripts {
+        let code = if let Some(path) = &script.file_path {
+            project
+                .and_then(|p| p.read_file(&resolve_relative_to_file(&root, file_path, path)).ok())
+                .unwrap_or_default()
+        } else {
+            script.code.clone()
+        };
+        execute_js(&code, &mut js_ctx);
+    }
+
+    *global_vars = js_ctx.global_vars.clone();
+    var_ctx.global_vars = global_vars.clone();
+    var_ctx.request_vars = js_ctx.request_vars.clone();
+    initial_headers = js_ctx.request_headers.clone();
+
+    let resolved_url = var_ctx.substitute(&req.url, &read_bytes);
+    if resolved_url.contains("{{") && resolved_url.contains("}}") {
+        let env_info = match &envs.public_path {
+            Some(p) => format!(
+                "已加载环境文件: {p}（当前环境: {}，可选环境: {:?}）",
+                effective_env.unwrap_or("none"),
+                envs.env_names
+            ),
+            None => format!("未读取到 http-client.env.json（当前文件路径: {file_path}）。"),
+        };
+        return Err(Error::Invalid(format!(
+            "URL 中存在未解析的变量: {resolved_url}\n{env_info}"
+        )));
+    }
+
+    let resolved_headers: Vec<(String, String)> = initial_headers
+        .into_iter()
+        .map(|(k, v)| (k, var_ctx.substitute(&v, &read_bytes)))
+        .collect();
+
+    let (_body_bytes, body_display) =
+        build_request_body(req, &resolved_headers, &mut var_ctx, &read_bytes);
+
+    let timeout_ms = req
+        .directive_value("readTimeout")
+        .or_else(|| req.directive_value("timeout"))
+        .and_then(|s| s.parse::<u32>().ok())
+        .map(|secs| if secs < 1000 { secs * 1000 } else { secs })
+        .unwrap_or(30_000);
+
+    let start_ms = current_millis();
+
+    let find_h = |name: &str| -> Option<String> {
+        resolved_headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    };
+    let interface_cls = find_h("Interface");
+    let interface_name_hdr = find_h("Interface-Name");
+    let (interface_mode, interface_name) = if let Some(cls) = interface_cls {
+        ("interface", cls)
+    } else {
+        ("interface-name", interface_name_hdr.unwrap_or_default())
+    };
+    let method = find_h("Method").unwrap_or_default();
+    let version = find_h("Version").unwrap_or_default();
+    let group = find_h("Group").unwrap_or_default();
+    let registry = find_h("Registry");
+
+    let body_str = body_display.as_deref().unwrap_or("{}");
+    let json_keys: Vec<String> = serde_json::from_str::<serde_json::Value>(body_str)
+        .ok()
+        .and_then(|v| v.as_object().map(|m| m.keys().cloned().collect()))
+        .unwrap_or_default();
+
+    let mut param_names: Vec<String> = Vec::new();
+    let mut arg_types: Vec<String> = Vec::new();
+    if interface_mode == "interface" {
+        if let Some(proj) = project {
+            if let Some((names, types)) =
+                resolve_java_dubbo_method_params(proj, &interface_name, &method, &json_keys)
+            {
+                param_names = names;
+                arg_types = types;
+            }
+        }
+    } else {
+        for key in &json_keys {
+            if let Some(ty) = find_h(key) {
+                param_names.push(key.clone());
+                arg_types.push(ty);
+            }
+        }
+        if arg_types.is_empty() {
+            for i in 0..8 {
+                let k = format!("Arg{i}-Type");
+                if let Some(t) = find_h(&k) {
+                    param_names.push(k);
+                    arg_types.push(t);
+                }
+            }
+        }
+    }
+
+    let payload = serde_json::json!({
+        "url": resolved_url,
+        "interfaceMode": interface_mode,
+        "interfaceName": interface_name,
+        "method": method,
+        "version": version,
+        "group": group,
+        "registry": registry,
+        "paramNames": param_names,
+        "argTypes": arg_types,
+        "body": body_str,
+        "timeoutMs": timeout_ms,
+    })
+    .to_string();
+
+    let proj = project
+        .ok_or_else(|| Error::Failed("Dubbo requests require an open trusted project".into()))?;
+    let py_path = stage_flat_script("dubbo-invoke.py", include_str!("../scripts/dubbo-invoke.py"))?;
+    let js_path = stage_flat_script("dubbo-invoke.mjs", include_str!("../scripts/dubbo-invoke.mjs"))?;
+    let py_cmd = Command::new("python3").args([py_path]);
+    let node_cmd = Command::new("node").args([js_path]);
+
+    let child = match host::start(&py_cmd, Some(proj)) {
+        Ok(c) => c,
+        Err(py_err) => match host::start(&node_cmd, Some(proj)) {
+            Ok(c) => c,
+            Err(node_err) => {
+                return Err(Error::Failed(format!(
+                    "无法启动 Dubbo 调用进程（python3 与 node 均不可用）。\n\
+                     - python3 错误: {py_err}\n\
+                     - node 错误: {node_err}\n\
+                     请在 OpenIDEA 的 Settings › Plugins › OpenIDEA HTTP Client › Permissions 中允许 process:python3 或 process:node。"
+                )));
+            }
+        },
+    };
+    child.write(&payload)?;
+    child.close_stdin()?;
+
+    Ok(ActiveDubbo {
+        child,
+        stdout_buf: String::new(),
+        stderr_buf: String::new(),
+        logs: js_ctx.logs,
+        start_ms,
+        timeout_ms,
+        doc: doc.clone(),
+        req: req.clone(),
+        file_path: file_path.to_string(),
+        resolved_url,
+        resolved_headers,
+        body_display,
+        interface_name,
+        method,
+    })
+}
+
+pub fn finish_dubbo_output(active: &ActiveDubbo) -> HttpResponseRecord {
+    let elapsed_ms = current_millis().saturating_sub(active.start_ms);
+    let mut logs = active.logs.clone();
+    if !active.stderr_buf.trim().is_empty() {
+        logs.push(active.stderr_buf.trim().to_string());
+    }
+    let parsed: serde_json::Value = serde_json::from_str(active.stdout_buf.trim())
+        .unwrap_or_else(|_| serde_json::json!({ "ok": false, "error": active.stdout_buf.trim() }));
+    let ok = parsed.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    if ok {
+        let body = parsed
+            .get("body")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let size_bytes = body.len();
+        HttpResponseRecord {
+            id: format!("dubbo-{}", active.start_ms),
+            timestamp_ms: active.start_ms,
+            request_title: active.req.display_title(),
+            protocol: "DUBBO".to_string(),
+            method: format!("{}#{}", active.interface_name, active.method),
+            url: active.resolved_url.clone(),
+            request_headers: active.resolved_headers.clone(),
+            request_body: active.body_display.clone(),
+            raw_url: Some(active.req.url.clone()),
+            raw_headers: active
+                .req
+                .headers
+                .iter()
+                .map(|h| (h.name.clone(), h.value.clone()))
+                .collect(),
+            raw_body: active.req.body.clone(),
+            source_file: Some(active.file_path.clone()),
+            status: 200,
+            status_text: "OK".to_string(),
+            elapsed_ms,
+            size_bytes,
+            headers: vec![("X-Protocol".into(), "Dubbo".into())],
+            content_type: "application/json".to_string(),
+            body_text: Some(body),
+            body_base64: None,
+            preview_kind: "json".to_string(),
+            saved_file: None,
+            tests: Vec::new(),
+            logs,
+            error: None,
+        }
+    } else {
+        let err_msg = parsed
+            .get("error")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Dubbo invocation failed")
+            .to_string();
+        HttpResponseRecord {
+            id: format!("dubbo-{}", active.start_ms),
+            timestamp_ms: active.start_ms,
+            request_title: active.req.display_title(),
+            protocol: "DUBBO".to_string(),
+            method: format!("{}#{}", active.interface_name, active.method),
+            url: active.resolved_url.clone(),
+            request_headers: active.resolved_headers.clone(),
+            request_body: active.body_display.clone(),
+            raw_url: Some(active.req.url.clone()),
+            raw_headers: active
+                .req
+                .headers
+                .iter()
+                .map(|h| (h.name.clone(), h.value.clone()))
+                .collect(),
+            raw_body: active.req.body.clone(),
+            source_file: Some(active.file_path.clone()),
+            status: 500,
+            status_text: "Dubbo Error".to_string(),
+            elapsed_ms,
+            size_bytes: 0,
+            headers: Vec::new(),
+            content_type: "text/plain".to_string(),
+            body_text: None,
+            body_base64: None,
+            preview_kind: "text".to_string(),
+            saved_file: None,
+            tests: Vec::new(),
+            logs,
+            error: Some(err_msg),
+        }
+    }
+}
+
+pub fn cancelled_dubbo_record(active: &ActiveDubbo, reason: &str) -> HttpResponseRecord {
+    let elapsed_ms = current_millis().saturating_sub(active.start_ms);
+    let mut logs = active.logs.clone();
+    logs.push(reason.to_string());
+    HttpResponseRecord {
+        id: format!("dubbo-{}", active.start_ms),
+        timestamp_ms: active.start_ms,
+        request_title: active.req.display_title(),
+        protocol: "DUBBO".to_string(),
+        method: format!("{}#{}", active.interface_name, active.method),
+        url: active.resolved_url.clone(),
+        request_headers: active.resolved_headers.clone(),
+        request_body: active.body_display.clone(),
+        raw_url: Some(active.req.url.clone()),
+        raw_headers: active
+            .req
+            .headers
+            .iter()
+            .map(|h| (h.name.clone(), h.value.clone()))
+            .collect(),
+        raw_body: active.req.body.clone(),
+        source_file: Some(active.file_path.clone()),
+        status: 0,
+        status_text: "Stopped".to_string(),
+        elapsed_ms,
+        size_bytes: reason.len(),
+        headers: vec![("X-Protocol".into(), "Dubbo".into())],
+        content_type: "text/plain".to_string(),
+        body_text: Some(reason.to_string()),
+        body_base64: None,
+        preview_kind: "text".to_string(),
+        saved_file: None,
+        tests: Vec::new(),
+        logs,
+        error: Some(reason.to_string()),
+    }
+}
+
 /// Write a helper script flat inside `host::fs::plugin_dir()` (no subdirectories needed,
 /// guaranteed to exist with 0700 permissions, and keeps process argv well under OpenIDEA's 4096-byte limit).
 fn stage_flat_script(filename: &str, content: &str) -> Result<String, Error> {
@@ -465,6 +868,177 @@ pub fn execute_http_request(
     }
 }
 
+/// Parse a Java/Kotlin interface file in the open project to extract `(param_name, fqn_type)`
+/// for methods matching `method_name` (mirrors `jufeng98/HttpClient`'s `DubboUtils.findTargetMethod`).
+pub fn resolve_java_dubbo_method_params(
+    project: &Project,
+    interface_fqn: &str,
+    method_name: &str,
+    json_keys: &[String],
+) -> Option<(Vec<String>, Vec<String>)> {
+    let simple_name = interface_fqn.rsplit('.').next()?.trim();
+    if simple_name.is_empty() {
+        return None;
+    }
+    let expected_pkg = interface_fqn
+        .rsplit_once('.')
+        .map(|(p, _)| p)
+        .unwrap_or("");
+
+    let files = project
+        .find_files(&format!("**/{simple_name}.java"), 5)
+        .unwrap_or_default();
+
+    for path in files {
+        let Ok(src) = project.read_file(&path) else {
+            continue;
+        };
+        // Verify package matches when specified
+        if !expected_pkg.is_empty() && !src.contains(&format!("package {expected_pkg}")) {
+            continue;
+        }
+        let mut imports: HashMap<String, String> = HashMap::new();
+        let mut has_wildcard_import = false;
+        for line in src.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("import ") {
+                let imp = rest.trim_end_matches(';').trim();
+                if let Some(short) = imp.rsplit('.').next() {
+                    if short == "*" {
+                        has_wildcard_import = true;
+                    } else {
+                        imports.insert(short.to_string(), imp.to_string());
+                    }
+                }
+            }
+        }
+        let resolve_type = |raw_ty: &str| -> String {
+            // Strip annotations like `@Param("x")` and generics `<...>`
+            let mut s = raw_ty.trim().to_string();
+            while s.starts_with('@') {
+                if let Some(idx) = s.find(|c: char| c.is_whitespace()) {
+                    s = s[idx..].trim_start().to_string();
+                } else {
+                    break;
+                }
+            }
+            if let Some(lt) = s.find('<') {
+                s = s[..lt].trim().to_string();
+            }
+            let s = s.trim_start_matches("final ").trim();
+            if s.contains('.') {
+                return s.to_string();
+            }
+            if let Some(full) = imports.get(s) {
+                return full.clone();
+            }
+            match s {
+                "String" => "java.lang.String".into(),
+                "Long" => "java.lang.Long".into(),
+                "Integer" => "java.lang.Integer".into(),
+                "Boolean" => "java.lang.Boolean".into(),
+                "Double" => "java.lang.Double".into(),
+                "Float" => "java.lang.Float".into(),
+                "Short" => "java.lang.Short".into(),
+                "Byte" => "java.lang.Byte".into(),
+                "Object" => "java.lang.Object".into(),
+                "List" => "java.util.List".into(),
+                "Map" => "java.util.Map".into(),
+                "Set" => "java.util.Set".into(),
+                "Collection" => "java.util.Collection".into(),
+                "BigDecimal" => "java.math.BigDecimal".into(),
+                "Date" => "java.util.Date".into(),
+                "boolean" | "byte" | "short" | "int" | "long" | "float" | "double" | "char" => {
+                    s.to_string()
+                }
+                // When the file uses wildcard imports (e.g. `import ...dto.request.*;`), do NOT
+                // blindly guess `{expected_pkg}.{other}` — leave empty so the Dubbo helper resolves
+                // the exact JVM FQN via `ls -l <interface>`.
+                _ if has_wildcard_import => String::new(),
+                other if !expected_pkg.is_empty() => format!("{expected_pkg}.{other}"),
+                other => other.to_string(),
+            }
+        };
+
+        // Match method declarations: `<retType> <method_name>(<params>)`
+        let re_str = format!(r"\b{}\s*\(([^)]*)\)", regex_lite::escape(method_name));
+        let Ok(re) = regex_lite::Regex::new(&re_str) else {
+            continue;
+        };
+        let mut overloads: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+        for caps in re.captures_iter(&src) {
+            let params_raw = caps.get(1).map(|m| m.as_str()).unwrap_or("").trim();
+            if params_raw.is_empty() {
+                overloads.push((Vec::new(), Vec::new()));
+                continue;
+            }
+            // Split top-level commas (ignoring commas inside `<...>`, `(...)`)
+            let mut parts = Vec::new();
+            let mut depth = 0i32;
+            let mut start = 0usize;
+            for (idx, ch) in params_raw.char_indices() {
+                match ch {
+                    '<' | '(' => depth += 1,
+                    '>' | ')' => depth -= 1,
+                    ',' if depth == 0 => {
+                        parts.push(params_raw[start..idx].trim());
+                        start = idx + 1;
+                    }
+                    _ => {}
+                }
+            }
+            parts.push(params_raw[start..].trim());
+
+            let mut names = Vec::new();
+            let mut types = Vec::new();
+            for p in parts {
+                if p.is_empty() {
+                    continue;
+                }
+                // Kotlin style `name: Type` vs Java style `Type name`
+                if let Some((lhs, rhs)) = p.split_once(':') {
+                    let pname = lhs.split_whitespace().last().unwrap_or("").trim();
+                    let ptype = rhs.split('=').next().unwrap_or("").trim();
+                    if !pname.is_empty() && !ptype.is_empty() {
+                        names.push(pname.to_string());
+                        types.push(resolve_type(ptype));
+                    }
+                } else {
+                    let tokens: Vec<&str> = p.split_whitespace().collect();
+                    if tokens.len() >= 2 {
+                        let pname = tokens.last().unwrap().trim();
+                        let ptype = tokens[..tokens.len() - 1].join(" ");
+                        names.push(pname.to_string());
+                        types.push(resolve_type(&ptype));
+                    }
+                }
+            }
+            if !names.is_empty() {
+                overloads.push((names, types));
+            }
+        }
+
+        if overloads.is_empty() {
+            continue;
+        }
+        // 1. Prefer exact parameter-name set match (same as DubboUtils.findTargetMethod)
+        if !json_keys.is_empty() {
+            if let Some(found) = overloads.iter().find(|(names, _)| {
+                names.len() == json_keys.len()
+                    && names.iter().all(|n| json_keys.iter().any(|k| k == n))
+            }) {
+                return Some(found.clone());
+            }
+            // 2. Fallback to same arity
+            if let Some(found) = overloads.iter().find(|(names, _)| names.len() == json_keys.len()) {
+                return Some(found.clone());
+            }
+        }
+        return Some(overloads.remove(0));
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_dubbo_request(
     req: &HttpRequestBlock,
@@ -483,30 +1057,68 @@ fn execute_dubbo_request(
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.clone())
     };
-    let interface_name = find_h("Interface-Name")
-        .or_else(|| find_h("Interface"))
-        .unwrap_or_default();
+    let interface_cls = find_h("Interface");
+    let interface_name_hdr = find_h("Interface-Name");
+    let (interface_mode, interface_name) = if let Some(cls) = interface_cls {
+        ("interface", cls)
+    } else {
+        ("interface-name", interface_name_hdr.unwrap_or_default())
+    };
     let method = find_h("Method").unwrap_or_default();
     let version = find_h("Version").unwrap_or_default();
     let group = find_h("Group").unwrap_or_default();
     let registry = find_h("Registry");
 
-    let mut arg_types = Vec::new();
-    for i in 0..8 {
-        if let Some(t) = find_h(&format!("Arg{i}-Type")) {
-            arg_types.push(t);
+    let body_str = body_display.unwrap_or("{}");
+    let json_keys: Vec<String> = serde_json::from_str::<serde_json::Value>(body_str)
+        .ok()
+        .and_then(|v| v.as_object().map(|m| m.keys().cloned().collect()))
+        .unwrap_or_default();
+
+    let mut param_names: Vec<String> = Vec::new();
+    let mut arg_types: Vec<String> = Vec::new();
+
+    if interface_mode == "interface" {
+        // `Interface:` mode — resolve parameter names & FQN types from project Java/Kotlin interface
+        if let Some(proj) = project {
+            if let Some((names, types)) =
+                resolve_java_dubbo_method_params(proj, &interface_name, &method, &json_keys)
+            {
+                param_names = names;
+                arg_types = types;
+            }
+        }
+    } else {
+        // `Interface-Name:` mode — match each JSON body key to its corresponding request header
+        // (supports both `Arg0-Type`/`Arg1-Type` and arbitrary header names like jufeng98/HttpClient)
+        for key in &json_keys {
+            if let Some(ty) = find_h(key) {
+                param_names.push(key.clone());
+                arg_types.push(ty);
+            }
+        }
+        if arg_types.is_empty() {
+            for i in 0..8 {
+                let k = format!("Arg{i}-Type");
+                if let Some(t) = find_h(&k) {
+                    param_names.push(k);
+                    arg_types.push(t);
+                }
+            }
         }
     }
 
     let payload = serde_json::json!({
         "url": resolved_url,
+        "interfaceMode": interface_mode,
         "interfaceName": interface_name,
         "method": method,
         "version": version,
         "group": group,
         "registry": registry,
+        "paramNames": param_names,
         "argTypes": arg_types,
-        "body": body_display.unwrap_or("{}"),
+        "body": body_str,
         "timeoutMs": timeout_ms,
     })
     .to_string();

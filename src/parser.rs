@@ -440,8 +440,12 @@ pub fn parse_http_document(text: &str) -> HttpDocument {
                 i += 1;
             }
 
-            // Trim trailing empty lines from body
-            while body_lines.last().is_some_and(|l| l.trim().is_empty()) {
+            // Trim trailing empty lines and trailing separator comment lines (`// ...` or `# ...`)
+            // that belong before the next `###` request separator.
+            while body_lines.last().is_some_and(|l| {
+                let t = l.trim();
+                t.is_empty() || t.starts_with("//") || t.starts_with('#')
+            }) {
                 body_lines.pop();
                 if let Some(end) = body_end_line {
                     if end > body_start_line.unwrap_or(0) {

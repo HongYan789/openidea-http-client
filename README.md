@@ -54,6 +54,15 @@ Install in **OpenIDEA**:
 - From Marketplace: **Settings › Plugins › Available** → search **HTTP Client Pro** (`hongyan.http-client`).
 - From Disk: **Settings › Plugins › Gear icon › Install Plugin from Disk…** and select the `.oiplugin` package or repository folder.
 
+## Changelog / 更新日志
+
+### v1.2.0
+- **完整对齐 Dubbo 调用能力**：支持直连 `DUBBO` 与 `Registry: zookeeper://`（内置零依赖 ZooKeeper Jute 协议发现 provider）、`Interface-Name`（`ArgN-Type` / 自定义头映射）与 `Interface`（自动解析项目 Java 接口方法重载与参数顺序 + 通配符 import 兼容 + `ls -l` 自动探测 JVM 类名并注入 POJO `"class"`）；修复空入参 `{}`、中文参数编码（纯 ASCII `\uXXXX` 转义 + UTF-8/GB18030 自动解码）与尾部 `//` 注释误入请求体问题。
+- **非阻塞 Dubbo 执行与即时停止**：Dubbo 请求改为非阻塞子进程执行，运行中随时点击工具栏 **「■ 停止」** 可立即中止进程，无需等待超时。
+- **大响应防假死与格式化 JSON**：新增流式有界 JSON 格式化渲染（大响应如 1MB+ / 10 万+ 元素默认按缩进高亮 JSON 展示前 800 行，支持按需 `[展开更多 +800行]`），优化历史记录 IPC 与持久化体积，彻底避免 WebView 卡死。
+- **三栏独立快捷键搜索**：历史列表、请求详情、响应详情三栏均支持默认隐藏、任意位置按 **`⌘F` / `Ctrl+F`** 呼出、**`✕` / `Esc`** 关闭、上下跳转高亮与大响应全文检索。
+- **交互细节打磨**：划选复制请求/响应内容不再带入行号（CSS `::before` 伪元素）；修复混合 `.http` 文件中 HTTP 未解析变量静默失败问题，错误直接记录并展示在工具窗口中。
+
 ## License
 
 Apache-2.0 — see [LICENSE](LICENSE).
