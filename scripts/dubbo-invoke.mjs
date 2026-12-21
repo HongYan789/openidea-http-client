@@ -207,96 +207,158 @@ async function resolveFromRegistry(registry, interfaceName, method, version, gro
   return null;
 }
 
+const NON_POJO_PREFIXES = [
+  'java.lang.', 'java.util.', 'java.math.', 'java.time.', 'java.sql.',
+  'com.alibaba.fastjson.', 'com.fasterxml.jackson.',
+];
+const PRIMITIVE_TYPES = new Set(['boolean', 'byte', 'short', 'int', 'long', 'float', 'double', 'char', 'void']);
+
+function isPojoType(typeName) {
+  const t = (typeName || '').trim();
+  if (!t || t.endsWith('[]') || PRIMITIVE_TYPES.has(t)) return false;
+  return !NON_POJO_PREFIXES.some((p) => t.startsWith(p));
+}
+
+function maybeInjectClass(val, typeName) {
+  if (val && typeof val === 'object' && !Array.isArray(val) && isPojoType(typeName) && !('class' in val)) {
+    return { class: typeName, ...val };
+  }
+  return val;
+}
+
+function parseLsSignatures(lsOutput, method) {
+  const sigs = [];
+  const escaped = method.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`\\b${escaped}\\s*\\(([^)]*)\\)`);
+  for (const line of lsOutput.split(/\r?\n/)) {
+    const m = line.match(re);
+    if (m) {
+      const raw = m[1].trim();
+      sigs.push(raw ? raw.split(',').map((s) => s.trim()).filter(Boolean) : []);
+    }
+  }
+  return sigs;
+}
+
+function pickSignature(sigs, parsedBody) {
+  if (!sigs.length) return [];
+  if (sigs.length === 1) return sigs[0];
+  if (parsedBody == null) return sigs.find((s) => s.length === 0) || sigs[0];
+  if (Array.isArray(parsedBody)) return sigs.find((s) => s.length === parsedBody.length) || sigs[0];
+  if (typeof parsedBody === 'object') {
+    const keys = Object.keys(parsedBody);
+    return sigs.find((s) => s.length === keys.length) || sigs.find((s) => s.length === 1) || sigs[0];
+  }
+  return sigs[0];
+}
+
 function formatInvokeArgs(bodyStr, argTypes) {
   if (!bodyStr || !bodyStr.trim()) return '';
+  let parsed;
   try {
-    const parsed = JSON.parse(bodyStr);
-    if (Array.isArray(parsed)) {
-      return parsed.map((v) => JSON.stringify(v)).join(', ');
-    }
-    if (parsed && typeof parsed === 'object') {
-      // Handle jufeng98/HttpClient style: { "Arg0-Type": { ... }, "Arg1-Type": ... }
-      const keys = Object.keys(parsed);
-      if (keys.length > 0 && keys.every((k) => /^Arg\d+-Type$/i.test(k))) {
-        return keys
-          .sort()
-          .map((k, idx) => {
-            const val = parsed[k];
-            if (val && typeof val === 'object' && !Array.isArray(val) && argTypes && argTypes[idx]) {
-              return JSON.stringify({ class: argTypes[idx], ...val });
-            }
-            return JSON.stringify(val);
-          })
-          .join(', ');
-      }
-      // Single DTO wrapper or parameter map
-      if (keys.length === 1 && typeof parsed[keys[0]] === 'object') {
-        return JSON.stringify(parsed[keys[0]]);
-      }
-      return JSON.stringify(parsed);
-    }
-    return JSON.stringify(parsed);
+    parsed = JSON.parse(bodyStr);
   } catch {
     return bodyStr.trim();
   }
+  const types = (argTypes || []).map((t) => (t || '').trim()).filter(Boolean);
+  if (Array.isArray(parsed)) {
+    return parsed.map((v, idx) => JSON.stringify(maybeInjectClass(v, types[idx] || ''))).join(', ');
+  }
+  if (parsed && typeof parsed === 'object') {
+    const keys = Object.keys(parsed);
+    if (keys.length > 0 && keys.every((k) => /^Arg\d+-Type$/i.test(k))) {
+      const sorted = [...keys].sort((a, b) => Number(a.match(/\d+/)[0]) - Number(b.match(/\d+/)[0]));
+      return sorted.map((k, idx) => JSON.stringify(maybeInjectClass(parsed[k], types[idx] || ''))).join(', ');
+    }
+    if (types.length > 1 && keys.length === types.length) {
+      return keys.map((k, idx) => JSON.stringify(maybeInjectClass(parsed[k], types[idx]))).join(', ');
+    }
+    if (keys.length === 1) {
+      const onlyVal = parsed[keys[0]];
+      const t0 = types[0] || '';
+      if (onlyVal && typeof onlyVal === 'object' && !Array.isArray(onlyVal)) {
+        return JSON.stringify(maybeInjectClass(onlyVal, t0));
+      }
+      if (t0 && !isPojoType(t0)) {
+        return JSON.stringify(onlyVal);
+      }
+    }
+    return JSON.stringify(maybeInjectClass(parsed, types[0] || ''));
+  }
+  return JSON.stringify(parsed);
 }
 
-function invokeDubboTelnet({ host, port, interfaceName, method, argsStr, timeoutMs }) {
+function sendTelnetCommand(socket, cmd, timeoutMs, host, port) {
   return new Promise((resolve, reject) => {
-    const socket = net.createConnection({ host, port });
-    const start = Date.now();
     let buffer = '';
     let settled = false;
-
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        socket.destroy();
-        reject(new Error(`Dubbo connection/read timeout after ${timeoutMs}ms (${host}:${port})`));
-      }
-    }, timeoutMs || 10000);
-
-    socket.on('connect', () => {
-      const cmd = `invoke ${interfaceName}.${method}(${argsStr})\r\n`;
-      socket.write(cmd, 'utf8');
-    });
-
-    socket.on('data', (chunk) => {
+    const onData = (chunk) => {
       buffer += chunk.toString('utf8');
-      if (buffer.includes('dubbo>') || buffer.includes('\r\n\r\n')) {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          socket.end();
-          const cleaned = buffer
-            .replace(/dubbo>/g, '')
-            .replace(/elapsed:\s*\d+\s*ms\.?/gi, '')
-            .trim();
-          resolve({ body: cleaned, elapsedMs: Date.now() - start });
-        }
-      }
-    });
-
-    socket.on('end', () => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        const cleaned = buffer
-          .replace(/dubbo>/g, '')
-          .replace(/elapsed:\s*\d+\s*ms\.?/gi, '')
-          .trim();
-        resolve({ body: cleaned, elapsedMs: Date.now() - start });
-      }
-    });
-
-    socket.on('error', (err) => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        reject(err);
-      }
-    });
+      if (buffer.includes('dubbo>')) finish(null, buffer);
+    };
+    const onEnd = () => finish(null, buffer);
+    const onErr = (err) => finish(err);
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.off('data', onData);
+      socket.off('end', onEnd);
+      socket.off('error', onErr);
+      if (err) reject(err);
+      else resolve(val);
+    };
+    const timer = setTimeout(() => {
+      if (buffer) finish(null, buffer);
+      else finish(new Error(`Dubbo connection/read timeout after ${timeoutMs}ms (${host}:${port})`));
+    }, timeoutMs || 10000);
+    socket.on('data', onData);
+    socket.on('end', onEnd);
+    socket.on('error', onErr);
+    socket.write(`${cmd}\r\n`, 'utf8');
   });
+}
+
+async function invokeDubboTelnet({ host, port, interfaceName, method, bodyStr, argTypes, timeoutMs }) {
+  const start = Date.now();
+  let effectiveTypes = (argTypes || []).map((t) => (t || '').trim()).filter(Boolean);
+  let parsedBody = null;
+  try {
+    if (bodyStr && bodyStr.trim()) parsedBody = JSON.parse(bodyStr);
+  } catch {}
+
+  const socket = await new Promise((resolve, reject) => {
+    const s = net.createConnection({ host, port });
+    const timer = setTimeout(() => { s.destroy(); reject(new Error(`Dubbo connect timeout (${host}:${port})`)); }, timeoutMs || 10000);
+    s.once('connect', () => { clearTimeout(timer); resolve(s); });
+    s.once('error', (err) => { clearTimeout(timer); reject(err); });
+  });
+
+  try {
+    if (!effectiveTypes.length && bodyStr && bodyStr.trim()) {
+      try {
+        const lsRaw = await sendTelnetCommand(socket, `ls -l ${interfaceName}`, timeoutMs, host, port);
+        const discovered = pickSignature(parseLsSignatures(lsRaw, method), parsedBody);
+        if (discovered.length) effectiveTypes = discovered;
+      } catch {}
+    }
+    const argsStr = formatInvokeArgs(bodyStr, effectiveTypes);
+    let raw = await sendTelnetCommand(socket, `invoke ${interfaceName}.${method}(${argsStr})`, timeoutMs, host, port);
+    if (raw.includes('No such method') && argTypes && argTypes.length) {
+      try {
+        const lsRaw = await sendTelnetCommand(socket, `ls -l ${interfaceName}`, timeoutMs, host, port);
+        const discovered = pickSignature(parseLsSignatures(lsRaw, method), parsedBody);
+        if (discovered.length) {
+          const argsStr2 = formatInvokeArgs(bodyStr, discovered);
+          raw = await sendTelnetCommand(socket, `invoke ${interfaceName}.${method}(${argsStr2})`, timeoutMs, host, port);
+        }
+      } catch {}
+    }
+    const cleaned = raw.replace(/dubbo>/g, '').replace(/elapsed:\s*\d+\s*ms\.?/gi, '').trim();
+    return { body: cleaned, elapsedMs: Date.now() - start };
+  } finally {
+    try { socket.end(); } catch {}
+  }
 }
 
 async function main() {
@@ -308,13 +370,13 @@ async function main() {
       const resolved = await resolveFromRegistry(req.registry, req.interfaceName, req.method, req.version, req.group);
       if (resolved) target = resolved;
     }
-    const argsStr = formatInvokeArgs(req.body || '', req.argTypes || []);
     const res = await invokeDubboTelnet({
       host: target.host,
       port: target.port,
       interfaceName: req.interfaceName,
       method: req.method,
-      argsStr,
+      bodyStr: req.body || '',
+      argTypes: req.argTypes || [],
       timeoutMs: req.timeoutMs || 10000,
     });
     process.stdout.write(JSON.stringify({ ok: true, status: 200, host: target.host, port: target.port, ...res }));

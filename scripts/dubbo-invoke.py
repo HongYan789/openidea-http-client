@@ -202,6 +202,103 @@ def resolve_from_registry(registry: str, interface_name: str, method: str, versi
     return None
 
 
+NON_POJO_PREFIXES = (
+    "java.lang.",
+    "java.util.",
+    "java.math.",
+    "java.time.",
+    "java.sql.",
+    "com.alibaba.fastjson.",
+    "com.fasterxml.jackson.",
+)
+PRIMITIVE_TYPES = {
+    "boolean", "byte", "short", "int", "long", "float", "double", "char", "void",
+}
+
+
+def is_pojo_type(type_name: str) -> bool:
+    t = (type_name or "").strip()
+    if not t or t.endswith("[]") or t in PRIMITIVE_TYPES:
+        return False
+    return not any(t.startswith(p) for p in NON_POJO_PREFIXES)
+
+
+def _send_telnet_cmd(sock: socket.socket, cmd: str, timeout_ms: int, host: str, port: int) -> bytes:
+    sock.sendall((cmd + "\r\n").encode("utf-8"))
+    chunks = []
+    while True:
+        try:
+            data = sock.recv(8192)
+        except socket.timeout:
+            if chunks:
+                break
+            raise TimeoutError(f"Dubbo read timeout after {timeout_ms}ms ({host}:{port})")
+        if not data:
+            break
+        chunks.append(data)
+        if b"dubbo>" in b"".join(chunks):
+            break
+    return b"".join(chunks)
+
+
+def _decode_dubbo_bytes(raw_bytes: bytes) -> str:
+    try:
+        return raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw_bytes.decode("gb18030", errors="replace")
+
+
+def parse_ls_signatures(ls_output: str, method: str):
+    """Parse `ls -l <interface>` lines and return list of parameter-type lists for `method`."""
+    sigs = []
+    pattern = re.compile(r"\b" + re.escape(method) + r"\s*\(([^)]*)\)")
+    for line in ls_output.splitlines():
+        m = pattern.search(line)
+        if m:
+            params_raw = m.group(1).strip()
+            if not params_raw:
+                sigs.append([])
+            else:
+                sigs.append([p.strip() for p in params_raw.split(",") if p.strip()])
+    return sigs
+
+
+def _pick_signature(sigs, parsed_body):
+    if not sigs:
+        return []
+    if len(sigs) == 1:
+        return sigs[0]
+    if parsed_body is None:
+        for s in sigs:
+            if len(s) == 0:
+                return s
+    elif isinstance(parsed_body, list):
+        for s in sigs:
+            if len(s) == len(parsed_body):
+                return s
+    elif isinstance(parsed_body, dict):
+        keys = list(parsed_body.keys())
+        if keys and all(re.match(r"^Arg\d+-Type$", k, flags=re.IGNORECASE) for k in keys):
+            for s in sigs:
+                if len(s) == len(keys):
+                    return s
+        for s in sigs:
+            if len(s) == len(keys):
+                return s
+        for s in sigs:
+            if len(s) == 1:
+                return s
+    return sigs[0]
+
+
+def _maybe_inject_class(val, type_name: str):
+    if isinstance(val, dict) and is_pojo_type(type_name) and "class" not in val:
+        merged = {"class": type_name}
+        merged.update(val)
+        return merged
+    return val
+
+
 def format_invoke_args(body_str: str, arg_types):
     if not body_str or not body_str.strip():
         return ""
@@ -210,57 +307,93 @@ def format_invoke_args(body_str: str, arg_types):
     except Exception:
         return body_str.strip()
 
+    arg_types = [t.strip() for t in (arg_types or []) if t and t.strip()]
+
     if isinstance(parsed, list):
-        return ", ".join(json.dumps(v, ensure_ascii=False) for v in parsed)
+        out = []
+        for idx, v in enumerate(parsed):
+            t = arg_types[idx] if idx < len(arg_types) else ""
+            out.append(json.dumps(_maybe_inject_class(v, t), ensure_ascii=False))
+        return ", ".join(out)
 
     if isinstance(parsed, dict):
         keys = list(parsed.keys())
+        # 1. Explicit jufeng98/HttpClient ArgN-Type wrapper: { "Arg0-Type": ..., "Arg1-Type": ... }
         if keys and all(re.match(r"^Arg\d+-Type$", k, flags=re.IGNORECASE) for k in keys):
             sorted_keys = sorted(keys, key=lambda k: int(re.findall(r"\d+", k)[0]))
             args_out = []
             for idx, k in enumerate(sorted_keys):
-                val = parsed[k]
-                if isinstance(val, dict) and arg_types and idx < len(arg_types) and arg_types[idx]:
-                    merged = {"class": arg_types[idx]}
-                    merged.update(val)
-                    args_out.append(json.dumps(merged, ensure_ascii=False))
-                else:
-                    args_out.append(json.dumps(val, ensure_ascii=False))
+                t = arg_types[idx] if idx < len(arg_types) else ""
+                args_out.append(json.dumps(_maybe_inject_class(parsed[k], t), ensure_ascii=False))
             return ", ".join(args_out)
-        if len(keys) == 1 and isinstance(parsed[keys[0]], dict):
-            return json.dumps(parsed[keys[0]], ensure_ascii=False)
-        return json.dumps(parsed, ensure_ascii=False)
+
+        # 2. Multi-argument named parameter map when arg_types length matches key count (> 1)
+        if len(arg_types) > 1 and len(keys) == len(arg_types):
+            args_out = []
+            for idx, k in enumerate(keys):
+                args_out.append(json.dumps(_maybe_inject_class(parsed[k], arg_types[idx]), ensure_ascii=False))
+            return ", ".join(args_out)
+
+        # 3. Single-key wrapper like {"request": {...}} or {"companyId": 123}
+        if len(keys) == 1:
+            only_val = parsed[keys[0]]
+            t0 = arg_types[0] if arg_types else ""
+            if isinstance(only_val, dict):
+                return json.dumps(_maybe_inject_class(only_val, t0), ensure_ascii=False)
+            if t0 and not is_pojo_type(t0):
+                # Method expects a primitive / String / Long / List, unwrap single-key wrapper
+                return json.dumps(only_val, ensure_ascii=False)
+
+        # 4. Flat DTO object (no wrapper): inject "class" if single POJO arg type is known
+        t0 = arg_types[0] if arg_types else ""
+        return json.dumps(_maybe_inject_class(parsed, t0), ensure_ascii=False)
 
     return json.dumps(parsed, ensure_ascii=False)
 
 
-def invoke_dubbo_telnet(host: str, port: int, interface_name: str, method: str, args_str: str, timeout_ms: int):
+def invoke_dubbo_telnet(host: str, port: int, interface_name: str, method: str, body_str: str, arg_types, timeout_ms: int):
     timeout_s = max(1.0, (timeout_ms or 10000) / 1000.0)
     start = time.time()
+    effective_types = [t.strip() for t in (arg_types or []) if t and t.strip()]
+
+    try:
+        parsed_body = json.loads(body_str) if body_str and body_str.strip() else None
+    except Exception:
+        parsed_body = None
+
     with socket.create_connection((host, port), timeout=timeout_s) as sock:
         sock.settimeout(timeout_s)
-        cmd = f"invoke {interface_name}.{method}({args_str})\r\n"
-        sock.sendall(cmd.encode("utf-8"))
-        chunks = []
-        while True:
+        # If no explicit ArgN-Type headers were given and body is non-empty, auto-discover
+        # parameter types via `ls -l <interface>` so Dubbo 2.x/3.x POJO DTO matching works reliably.
+        if not effective_types and body_str and body_str.strip():
             try:
-                data = sock.recv(8192)
-            except socket.timeout:
-                if chunks:
-                    break
-                raise TimeoutError(f"Dubbo read timeout after {timeout_ms}ms ({host}:{port})")
-            if not data:
-                break
-            chunks.append(data)
-            text = b"".join(chunks).decode("utf-8", errors="replace")
-            if "dubbo>" in text:
-                break
+                ls_raw = _decode_dubbo_bytes(_send_telnet_cmd(sock, f"ls -l {interface_name}", timeout_ms, host, port))
+                sigs = parse_ls_signatures(ls_raw, method)
+                discovered = _pick_signature(sigs, parsed_body)
+                if discovered:
+                    effective_types = discovered
+            except Exception:
+                pass
+
+        args_str = format_invoke_args(body_str, effective_types)
+        raw_bytes = _send_telnet_cmd(sock, f"invoke {interface_name}.{method}({args_str})", timeout_ms, host, port)
+        raw = _decode_dubbo_bytes(raw_bytes)
+
+        # Fallback retry if caller provided partial/mismatched argTypes and Dubbo reported No such method
+        if "No such method" in raw and not (not arg_types):
+            try:
+                ls_raw = _decode_dubbo_bytes(_send_telnet_cmd(sock, f"ls -l {interface_name}", timeout_ms, host, port))
+                sigs = parse_ls_signatures(ls_raw, method)
+                discovered = _pick_signature(sigs, parsed_body)
+                if discovered and discovered != effective_types:
+                    args_str2 = format_invoke_args(body_str, discovered)
+                    raw = _decode_dubbo_bytes(
+                        _send_telnet_cmd(sock, f"invoke {interface_name}.{method}({args_str2})", timeout_ms, host, port)
+                    )
+            except Exception:
+                pass
+
     elapsed_ms = int((time.time() - start) * 1000)
-    raw_bytes = b"".join(chunks)
-    try:
-        raw = raw_bytes.decode("utf-8")
-    except UnicodeDecodeError:
-        raw = raw_bytes.decode("gb18030", errors="replace")
     cleaned = re.sub(r"dubbo>", "", raw)
     cleaned = re.sub(r"elapsed:\s*\d+\s*ms\.?", "", cleaned, flags=re.IGNORECASE).strip()
     return cleaned, elapsed_ms
@@ -287,13 +420,13 @@ def main():
             )
             if resolved:
                 host, port = resolved
-        args_str = format_invoke_args(req.get("body") or "", req.get("argTypes") or [])
         body, elapsed_ms = invoke_dubbo_telnet(
             host,
             port,
             req.get("interfaceName", ""),
             req.get("method", ""),
-            args_str,
+            req.get("body") or "",
+            req.get("argTypes") or [],
             int(req.get("timeoutMs") or 10000),
         )
         sys.stdout.write(json.dumps({
