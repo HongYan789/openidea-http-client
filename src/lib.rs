@@ -364,7 +364,7 @@ impl HttpClientPlugin {
                 }
                 self.last_executed = Some((doc.clone(), req.clone(), file_path.to_string()));
                 let _task = host::begin_task(&format!("Running {}", req.display_title()), true);
-                let rec = execute_http_request(
+                let rec = match execute_http_request(
                     doc,
                     req,
                     file_path,
@@ -372,7 +372,52 @@ impl HttpClientPlugin {
                     self.active_env.as_deref(),
                     &mut self.global_vars,
                     &mut self.cookie_jar,
-                )?;
+                ) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let err_msg = e.to_string();
+                        let now = current_millis();
+                        HttpResponseRecord {
+                            id: format!("req-{now}"),
+                            timestamp_ms: now,
+                            request_title: req.display_title(),
+                            protocol: if req.kind == RequestKind::Dubbo {
+                                "DUBBO".to_string()
+                            } else {
+                                "HTTP".to_string()
+                            },
+                            method: req.method.clone(),
+                            url: req.url.clone(),
+                            request_headers: req
+                                .headers
+                                .iter()
+                                .map(|h| (h.name.clone(), h.value.clone()))
+                                .collect(),
+                            request_body: req.body.clone(),
+                            raw_url: Some(req.url.clone()),
+                            raw_headers: req
+                                .headers
+                                .iter()
+                                .map(|h| (h.name.clone(), h.value.clone()))
+                                .collect(),
+                            raw_body: req.body.clone(),
+                            source_file: Some(file_path.to_string()),
+                            status: 0,
+                            status_text: "Error".to_string(),
+                            elapsed_ms: 0,
+                            size_bytes: err_msg.len(),
+                            headers: Vec::new(),
+                            body_text: Some(err_msg.clone()),
+                            body_base64: None,
+                            content_type: "text/plain".to_string(),
+                            preview_kind: "text".to_string(),
+                            tests: Vec::new(),
+                            logs: vec![err_msg.clone()],
+                            saved_file: None,
+                            error: Some(err_msg),
+                        }
+                    }
+                };
                 self.executed_specs.insert(
                     rec.id.clone(),
                     (doc.clone(), req.clone(), file_path.to_string()),

@@ -418,3 +418,76 @@ fn dynamic_env_switching_changes_actual_request_url_and_rerun() {
     assert_eq!(calls[1], ("https://zlpt-pre.jztweb.com/api/ocr".into(), "tok-pre".into()));
     assert_eq!(calls[2], ("https://zlpt-dev.jztweb.com/api/ocr".into(), "tok-dev".into()));
 }
+
+#[test]
+fn http_after_dubbo_surfaces_unresolved_var_error_in_history_and_succeeds_in_matching_env() {
+    let mock = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "storage",
+        "net:user-fileconvert-int.fat.yyjzt.com",
+    ]);
+    let http_content = r#"### pdf转图片
+DUBBO {{USER_FILE_CONVER_DUBBO_HOST}}
+Content-Type: application/json
+Interface-Name: com.jzt.zhcai.user.front.externalApi.file.api.FileConverDubboApi
+Method: pdfToImageUrl
+Arg0-Type: java.lang.String
+
+{
+  "Arg0-Type":"https://example.com/a.pdf"
+}
+
+### pdf转图片-http
+GET {{USER_FILE_CONVERT_HOST}}/api/convert/pdf2Image?fileUrl=https://example.com/a.pdf
+Content-Type: application/json
+"#;
+    let env_json = r#"{
+  "local": {
+    "USER_FILE_CONVERT_HOST": "https://user-fileconvert-int.fat.yyjzt.com/fileconvert",
+    "USER_FILE_CONVER_DUBBO_HOST": "dubbo://10.19.149.57:16002"
+  },
+  "dev": {
+    "USER_FILE_CONVER_DUBBO_HOST": "dubbo://10.4.9.61:16036"
+  }
+}"#;
+    mock.add_file("http-client.env.json", env_json);
+    mock.open_editor("/project/dubbo-convert.http", "http", http_content, &[(1, 0, 1, 0)]);
+    mock.on_fetch(|req| {
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: format!(r#"{{"url":"{}"}}"#, req.url).into_bytes(),
+        })
+    });
+
+    let mut plugin = HttpClientPlugin::default();
+    let inv = mock.invocation();
+
+    // In `dev`, USER_FILE_CONVERT_HOST is undefined -> must record visible error in history (not silently fail)
+    plugin.run_command("switch-env", &inv, Some("dev")).unwrap();
+    plugin.run_command("run-request", &inv, Some("1")).unwrap();
+    let err_rec = plugin
+        .latest_response
+        .as_ref()
+        .expect("error record should be recorded");
+    assert!(
+        err_rec
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("USER_FILE_CONVERT_HOST")
+    );
+    assert_eq!(err_rec.status, 0);
+
+    // Switch to `local` where USER_FILE_CONVERT_HOST IS defined -> must succeed with 200
+    plugin
+        .run_command("switch-env", &inv, Some("local"))
+        .unwrap();
+    plugin.run_command("run-request", &inv, Some("1")).unwrap();
+    let ok_rec = plugin.latest_response.as_ref().expect("ok record");
+    assert_eq!(ok_rec.status, 200);
+    assert!(ok_rec
+        .url
+        .starts_with("https://user-fileconvert-int.fat.yyjzt.com/fileconvert/api/convert/pdf2Image"));
+}
