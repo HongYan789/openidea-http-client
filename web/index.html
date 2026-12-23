@@ -227,21 +227,21 @@
       <button class="mini-btn" id="btn-clear-all" title="清空列表">🗑</button>
     </div>
     <div class="pane-search" id="sidebar-search-bar">
-      <input type="text" id="sidebar-search" placeholder="搜索历史请求… (Esc 关闭)" />
-      <button class="s-btn" id="sidebar-search-clear" title="关闭搜索">✕</button>
+      <input type="text" id="sidebar-search" placeholder="Search history… (Esc to close)" />
+      <button class="s-btn" id="sidebar-search-clear" title="Close">✕</button>
     </div>
     <div class="tree-list" id="tree-list"></div>
   </div>
-  <div class="resizer" id="resizer-sidebar" title="左右拖拽调整列表宽度"></div>
+  <div class="resizer" id="resizer-sidebar" title="Drag to resize sidebar"></div>
 
   <!-- Right: Toolbar + Request(Left) / Response(Right) -->
   <div class="right-area">
     <div class="action-bar">
-      <button class="tbtn play" id="btn-rerun" title="重新运行当前选中的请求（未选中时运行最近一次请求）">▶ 重新运行</button>
-      <button class="tbtn stop" id="btn-stop" title="停止 WebSocket / Mock 服务">■ 停止</button>
+      <button class="tbtn play" id="btn-rerun" title="Rerun selected request (or latest request if none selected)">▶ Rerun</button>
+      <button class="tbtn stop" id="btn-stop" title="Stop active Dubbo / WebSocket / Mock Server">■ Stop</button>
       <span class="spacer"></span>
-      <button class="tbtn" id="btn-env-pill" title="点击快速切换运行环境 (⌘⌥E)">🌐 <span id="env-pill-text">环境</span></button>
-      <button class="tbtn" id="btn-cookies-toggle" title="查看/清理 Cookie">🍪 Cookies (<span id="cookie-count">0</span>)</button>
+      <button class="tbtn" id="btn-env-pill" title="Switch active environment (⌘⌥E)">🌐 <span id="env-pill-text">Env</span></button>
+      <button class="tbtn" id="btn-cookies-toggle" title="View / clear cookies">🍪 Cookies (<span id="cookie-count">0</span>)</button>
     </div>
 
     <div class="split-panes" id="split-panes">
@@ -249,44 +249,44 @@
       <div class="pane" id="pane-left">
         <div class="pane-main">
           <div class="pane-search" id="req-search-bar">
-            <input type="text" id="req-search" placeholder="搜索请求内容… (Esc 关闭)" />
+            <input type="text" id="req-search" placeholder="Search request… (Esc to close)" />
             <span class="s-count" id="req-search-count"></span>
-            <button class="s-btn" id="req-search-prev" title="上一个 (Shift+Enter)">↑</button>
-            <button class="s-btn" id="req-search-next" title="下一个 (Enter)">↓</button>
-            <button class="s-btn" id="req-search-clear" title="关闭搜索">✕</button>
+            <button class="s-btn" id="req-search-prev" title="Previous (Shift+Enter)">↑</button>
+            <button class="s-btn" id="req-search-next" title="Next (Enter)">↓</button>
+            <button class="s-btn" id="req-search-clear" title="Close">✕</button>
           </div>
-          <div class="pane-body" id="req-pane"><div class="empty">点击左侧请求或 .http 文件中的 ▶ 运行</div></div>
+          <div class="pane-body" id="req-pane"><div class="empty">Click a run icon in a .http file to send HTTP / Dubbo / WebSocket requests</div></div>
         </div>
         <div class="pane-tools">
-          <button class="mini-btn" id="req-fold-btn" title="展开/折叠请求头">👁</button>
-          <button class="mini-btn" id="req-wrap-btn" title="自动换行">↩</button>
-          <button class="mini-btn" id="req-top-btn" title="滚动到顶部">⤒</button>
-          <button class="mini-btn" id="req-bot-btn" title="滚动到底部">⤓</button>
-          <button class="mini-btn" id="req-copy-btn" title="复制请求内容">📋</button>
+          <button class="mini-btn" id="req-fold-btn" title="Toggle Headers">👁</button>
+          <button class="mini-btn" id="req-wrap-btn" title="Word Wrap">↩</button>
+          <button class="mini-btn" id="req-top-btn" title="Scroll to Top">⤒</button>
+          <button class="mini-btn" id="req-bot-btn" title="Scroll to Bottom">⤓</button>
+          <button class="mini-btn" id="req-copy-btn" title="Copy Request">📋</button>
         </div>
       </div>
-      <div class="resizer" id="resizer-panes" title="左右拖拽调整请求/响应宽度"></div>
+      <div class="resizer" id="resizer-panes" title="Drag to resize panes"></div>
 
       <!-- Response Pane (Right) -->
       <div class="pane" id="pane-right">
         <div class="pane-main">
           <div class="pane-search" id="resp-search-bar">
-            <input type="text" id="resp-search" placeholder="搜索响应内容（支持全文检索，Esc 关闭）…" />
+            <input type="text" id="resp-search" placeholder="Search response (full-body, Esc to close)…" />
             <span class="s-count" id="resp-search-count"></span>
-            <button class="s-btn" id="resp-search-prev" title="上一个 (Shift+Enter)">↑</button>
-            <button class="s-btn" id="resp-search-next" title="下一个 (Enter)">↓</button>
-            <button class="s-btn" id="resp-search-clear" title="关闭搜索">✕</button>
+            <button class="s-btn" id="resp-search-prev" title="Previous (Shift+Enter)">↑</button>
+            <button class="s-btn" id="resp-search-next" title="Next (Enter)">↓</button>
+            <button class="s-btn" id="resp-search-clear" title="Close">✕</button>
           </div>
-          <div class="pane-body" id="resp-pane"><div class="empty">等待响应结果…</div></div>
+          <div class="pane-body" id="resp-pane"><div class="empty">Response will appear here</div></div>
         </div>
         <div class="pane-tools">
-          <button class="mini-btn" id="resp-fold-btn" title="展开/折叠响应头">👁</button>
-          <button class="mini-btn" id="resp-wrap-btn" title="自动换行">↩</button>
-          <button class="mini-btn" id="resp-top-btn" title="滚动到顶部">⤒</button>
-          <button class="mini-btn" id="resp-bot-btn" title="滚动到底部">⤓</button>
-          <button class="mini-btn" id="resp-copy-btn" title="复制响应内容">📋</button>
-          <button class="mini-btn" id="resp-preview-btn" title="切换图片 / HTML / PDF 预览">🖼</button>
-          <button class="mini-btn" id="resp-save-btn" title="保存响应到文件">💾</button>
+          <button class="mini-btn" id="resp-fold-btn" title="Toggle Headers">👁</button>
+          <button class="mini-btn" id="resp-wrap-btn" title="Word Wrap">↩</button>
+          <button class="mini-btn" id="resp-top-btn" title="Scroll to Top">⤒</button>
+          <button class="mini-btn" id="resp-bot-btn" title="Scroll to Bottom">⤓</button>
+          <button class="mini-btn" id="resp-copy-btn" title="Copy Response">📋</button>
+          <button class="mini-btn" id="resp-preview-btn" title="Toggle Image / HTML / PDF Preview">🖼</button>
+          <button class="mini-btn" id="resp-save-btn" title="Save Response">💾</button>
         </div>
       </div>
     </div>
@@ -295,8 +295,8 @@
   <!-- Lightweight Env Popover -->
   <div class="drawer" id="env-drawer" style="width:220px; right:105px;">
     <div class="drawer-hdr">
-      <span>切换运行环境</span>
-      <button class="tbtn" id="btn-refresh-env-pop" title="刷新环境变量">↻</button>
+      <span>Switch Environment</span>
+      <button class="tbtn" id="btn-refresh-env-pop" title="Refresh Environments">↻</button>
     </div>
     <div class="drawer-body" id="env-popover-body" style="padding:4px 0;"></div>
   </div>
@@ -304,9 +304,9 @@
   <!-- Lightweight Cookies Drawer -->
   <div class="drawer" id="cookies-drawer">
     <div class="drawer-hdr">
-      <span>本地 Cookies</span>
+      <span>Local Cookies</span>
       <div>
-        <button class="tbtn stop" id="btn-clear-cookies">清空</button>
+        <button class="tbtn stop" id="btn-clear-cookies">Clear</button>
         <button class="tbtn" id="btn-close-cookies">✕</button>
       </div>
     </div>
@@ -314,7 +314,101 @@
   </div>
 
 <script>
-  let state = { latestResponse: null, history: [], cookies: [], ws: {}, mocks: [], activeEnv: '' };
+  let state = { locale: 'en', latestResponse: null, history: [], cookies: [], ws: {}, mocks: [], activeEnv: '' };
+  const I18N = {
+    zh: {
+      rerun: '▶ 重新运行',
+      rerunTip: '重新运行当前选中的请求（未选中时运行最近一次请求）',
+      stop: '■ 停止',
+      stopTip: '停止当前 Dubbo / WebSocket / Mock 服务',
+      envNone: '无环境',
+      envSwitchTitle: '切换运行环境',
+      envPillTip: '点击快速切换运行环境 (⌘⌥E)',
+      cookiesTip: '查看/清理 Cookie',
+      cookiesTitle: '本地 Cookies',
+      clear: '清空',
+      del: '删',
+      noCookies: '暂无本地 Cookie',
+      noHistory: '暂无请求记录',
+      emptyReq: '点击 .http 文件中的 ▶ 发起 HTTP / Dubbo / WebSocket 请求',
+      emptyResp: '调用结果将在此展示',
+      searchSidebar: '搜索历史请求… (Esc 关闭)',
+      searchReq: '搜索请求内容… (Esc 关闭)',
+      searchResp: '搜索响应内容（支持全文检索，Esc 关闭）…',
+      size: '大小',
+      status: '状态',
+      elapsed: '耗时',
+      saved: '已保存',
+      headersCount: n => `▾ (Headers) 共 ${n} 项`,
+      runningDubbo: '// ⏳ 正在执行 Dubbo 请求…（可点击上方「■ 停止」立即中止）',
+      wsConnected: '已连接',
+      wsDisconnected: '已断开',
+      wsPlaceholder: '输入要发送的 WebSocket 文本或 JSON 消息…',
+      wsSend: '发送 ws 消息',
+      wsWait: '// 等待 WebSocket 消息…',
+      mockWait: '// 等待请求日志…',
+      expandMore: '[展开更多 +800行]',
+      truncatedNote: (sz, n) => `// ... 响应内容较大（${sz}），已按 JSON 格式化展示前 ${n} 行以防卡顿；点击右侧「复制」或「保存」可获取完整内容`,
+      fullTextHits: n => `// 全文检索命中（展示前 ${n} 条）:`,
+    },
+    en: {
+      rerun: '▶ Rerun',
+      rerunTip: 'Rerun selected request (or latest request if none selected)',
+      stop: '■ Stop',
+      stopTip: 'Stop active Dubbo / WebSocket / Mock Server',
+      envNone: 'No Env',
+      envSwitchTitle: 'Switch Environment',
+      envPillTip: 'Switch active environment (⌘⌥E)',
+      cookiesTip: 'View / clear cookies',
+      cookiesTitle: 'Local Cookies',
+      clear: 'Clear',
+      del: 'Del',
+      noCookies: 'No cookies stored',
+      noHistory: 'No request history',
+      emptyReq: 'Click a run icon in a .http file to send HTTP / Dubbo / WebSocket requests',
+      emptyResp: 'Response will appear here',
+      searchSidebar: 'Search history… (Esc to close)',
+      searchReq: 'Search request… (Esc to close)',
+      searchResp: 'Search response (full-body, Esc to close)…',
+      size: 'Size',
+      status: 'Status',
+      elapsed: 'Time',
+      saved: 'Saved',
+      headersCount: n => `▾ (Headers) ${n} items`,
+      runningDubbo: '// ⏳ Executing Dubbo request… (click "■ Stop" above to cancel immediately)',
+      wsConnected: 'Connected',
+      wsDisconnected: 'Disconnected',
+      wsPlaceholder: 'Enter WebSocket text or JSON message…',
+      wsSend: 'Send WS Message',
+      wsWait: '// Waiting for WebSocket messages…',
+      mockWait: '// Waiting for request logs…',
+      expandMore: '[Show more +800 lines]',
+      truncatedNote: (sz, n) => `// ... Large response (${sz}), showing first ${n} formatted lines to keep UI responsive; use Copy or Save for full content`,
+      fullTextHits: n => `// Full-body search matches (showing first ${n}):`,
+    },
+  };
+  function L() {
+    return String(state.locale || '').toLowerCase().startsWith('zh') ? I18N.zh : I18N.en;
+  }
+  function applyLocaleChrome() {
+    const t = L();
+    const set = (id, text, title) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (text != null) el.textContent = text;
+      if (title != null) el.title = title;
+    };
+    set('btn-rerun', t.rerun, t.rerunTip);
+    set('btn-stop', t.stop, t.stopTip);
+    set('btn-env-pill', null, t.envPillTip);
+    set('btn-cookies-toggle', null, t.cookiesTip);
+    set('btn-clear-cookies', t.clear, null);
+    const s1 = document.getElementById('sidebar-search'); if (s1) s1.placeholder = t.searchSidebar;
+    const s2 = document.getElementById('req-search'); if (s2) s2.placeholder = t.searchReq;
+    const s3 = document.getElementById('resp-search'); if (s3) s3.placeholder = t.searchResp;
+    const eh = document.querySelector('#env-drawer .drawer-hdr span'); if (eh) eh.textContent = t.envSwitchTitle;
+    const ch = document.querySelector('#cookies-drawer .drawer-hdr span'); if (ch) ch.textContent = t.cookiesTitle;
+  }
   let selectedKind = 'http'; // 'http' | 'ws' | 'mock'
   let selectedId = null;
   let reqHeadersOpen = false;
@@ -471,11 +565,12 @@
     }
 
     if (truncated) {
+      const t = L();
       const expandBtn = allowExpand
-        ? ` <span class="c-fold" data-action="expand-resp">[展开更多 +800行]</span>`
+        ? ` <span class="c-fold" data-action="expand-resp">${esc(t.expandMore)}</span>`
         : '';
       outLines.push(
-        `<span class="c-comment">// ... 响应内容较大（${fmtSize(totalSizeBytes || rawLen)}），已按 JSON 格式化展示前 ${added} 行以防卡顿；点击右侧「复制」或「保存」可获取完整内容</span>${expandBtn}`
+        `<span class="c-comment">${esc(t.truncatedNote(fmtSize(totalSizeBytes || rawLen), added))}</span>${expandBtn}`
       );
       // Full-body search preview when user searches inside a truncated large response
       const q = (searchQuery || '').trim();
@@ -494,7 +589,7 @@
         }
         if (matches.length > 0) {
           outLines.push('');
-          outLines.push(`<span class="c-comment">// 全文检索命中（展示前 ${matches.length} 条）:</span>`);
+          outLines.push(`<span class="c-comment">${esc(t.fullTextHits(matches.length))}</span>`);
           for (const m of matches) outLines.push(esc(m));
         }
       }
@@ -593,7 +688,7 @@
     }
 
     if (!hist.length && !(state.mocks || []).length && !(state.ws && state.ws.url)) {
-      html += `<div class="empty">暂无请求记录</div>`;
+      html += `<div class="empty">${esc(L().noHistory)}</div>`;
     }
     list.innerHTML = html;
   }
@@ -662,7 +757,7 @@
       renderLines(reqPane, reqLines);
       applyPaneSearchHighlight(reqPane, document.getElementById('req-search-count'), reqSearchQuery, reqSearchIdx);
       renderLines(respPane, [
-        `<span class="c-comment">// ⏳ 正在执行 Dubbo 请求…（可点击上方「■ 停止」立即中止）</span>`,
+        `<span class="c-comment">${esc(L().runningDubbo)}</span>`,
         `<span class="c-sep">### ${esc(ri.title || ri.url)}</span>`,
         `<span class="c-method">DUBBO</span> <span class="c-url">${esc(ri.method || ri.url)}</span>`
       ]);
@@ -671,23 +766,24 @@
 
     const r = currentRecord();
     if (!r) {
-      reqPane.innerHTML = '<div class="empty">点击 .http 文件中的 ▶ 发起 HTTP / Dubbo / WebSocket 请求</div>';
-      respPane.innerHTML = '<div class="empty">调用结果将在此展示</div>';
+      reqPane.innerHTML = `<div class="empty">${esc(L().emptyReq)}</div>`;
+      respPane.innerHTML = `<div class="empty">${esc(L().emptyResp)}</div>`;
       return;
     }
 
     // LEFT PANE: Request Details (jufeng98/HttpClient style)
+    const t = L();
     const reqBody = r.request_body || '';
     const reqSize = new Blob([reqBody]).size;
     const reqLines = [
-      `<span class="c-comment">// 大小: ${fmtSize(reqSize)}</span>`,
+      `<span class="c-comment">// ${esc(t.size)}: ${fmtSize(reqSize)}</span>`,
       `<span class="c-sep">### ${esc(r.request_title || r.url)}</span>`,
       `<span class="c-method">${esc(r.protocol === 'DUBBO' ? 'DUBBO' : r.method)}</span> <span class="c-url">${esc(r.url)}</span>`
     ];
     const reqHdrs = r.request_headers || [];
     if (reqHdrs.length) {
       if (reqHeadersOpen) {
-        reqLines.push(`<span class="c-fold" data-toggle="req-hdrs">▾ (Headers) 共 ${reqHdrs.length} 项</span>`);
+        reqLines.push(`<span class="c-fold" data-toggle="req-hdrs">${esc(t.headersCount(reqHdrs.length))}</span>`);
         for (const [k, v] of reqHdrs) {
           reqLines.push(`<span class="c-hdr-k">${esc(k)}</span>: <span class="c-hdr-v">${esc(v)}</span>`);
         }
@@ -721,14 +817,14 @@
     }
 
     const respLines = [
-      `<span class="${r.error || r.status >= 400 ? 'c-err' : 'c-comment'}">// 状态: ${r.error ? 'ERROR' : r.status}, 耗时: ${r.elapsed_ms}ms, 大小: ${fmtSize(r.size_bytes)}${r.saved_file ? ', 已保存: ' + esc(r.saved_file) : ''}</span>`,
+      `<span class="${r.error || r.status >= 400 ? 'c-err' : 'c-comment'}">// ${esc(t.status)}: ${r.error ? 'ERROR' : r.status}, ${esc(t.elapsed)}: ${r.elapsed_ms}ms, ${esc(t.size)}: ${fmtSize(r.size_bytes)}${r.saved_file ? `, ${esc(t.saved)}: ` + esc(r.saved_file) : ''}</span>`,
       `<span class="c-sep">### ${esc(r.request_title || r.url)}</span>`,
       `<span class="c-method">${esc(r.protocol === 'DUBBO' ? 'DUBBO' : r.method)}</span> <span class="c-url">${esc(r.url)}</span>`
     ];
     const respHdrs = r.headers || [];
     if (respHdrs.length) {
       if (respHeadersOpen) {
-        respLines.push(`<span class="c-fold" data-toggle="resp-hdrs">▾ (Headers) 共 ${respHdrs.length} 项</span>`);
+        respLines.push(`<span class="c-fold" data-toggle="resp-hdrs">${esc(t.headersCount(respHdrs.length))}</span>`);
         for (const [k, v] of respHdrs) {
           respLines.push(`<span class="c-hdr-k">${esc(k)}</span>: <span class="c-hdr-v">${esc(v)}</span>`);
         }
@@ -776,12 +872,13 @@
   }
 
   function renderCookies() {
+    const t = L();
     const cookies = state.cookies || [];
     document.getElementById('cookie-count').textContent = cookies.length;
     const el = document.getElementById('cookies-body');
-    if (!cookies.length) { el.innerHTML = '<div class="empty">暂无本地 Cookie</div>'; return; }
+    if (!cookies.length) { el.innerHTML = `<div class="empty">${esc(t.noCookies)}</div>`; return; }
     el.innerHTML = `<table><thead><tr><th>Name</th><th>Value</th><th>Domain</th><th></th></tr></thead><tbody>${
-      cookies.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.value)}</td><td>${esc(c.domain)}</td><td><button class="tbtn stop" onclick='post({op:"delete-cookie",domain:${JSON.stringify(c.domain)},name:${JSON.stringify(c.name)}})'>删</button></td></tr>`).join('')
+      cookies.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.value)}</td><td>${esc(c.domain)}</td><td><button class="tbtn stop" onclick='post({op:"delete-cookie",domain:${JSON.stringify(c.domain)},name:${JSON.stringify(c.name)}})'>${esc(t.del)}</button></td></tr>`).join('')
     }</tbody></table>`;
   }
 
@@ -793,7 +890,7 @@
       const active = cur === n;
       return `<div class="tree-item ${active ? 'active' : ''}" style="padding-left:12px;" data-env="${esc(n)}">${active ? '✓ ' : '　'}${esc(n)}</div>`;
     }).join('');
-    html += `<div class="tree-item ${!cur ? 'active' : ''}" style="padding-left:12px; color:var(--fg-muted);" data-env="">${!cur ? '✓ ' : '　'}无环境</div>`;
+    html += `<div class="tree-item ${!cur ? 'active' : ''}" style="padding-left:12px; color:var(--fg-muted);" data-env="">${!cur ? '✓ ' : '　'}${esc(L().envNone)}</div>`;
     el.innerHTML = html;
   }
 
@@ -812,8 +909,9 @@
   }
 
   function render() {
+    applyLocaleChrome();
     const envEl = document.getElementById('env-pill-text');
-    if (envEl) envEl.textContent = state.activeEnv || '无环境';
+    if (envEl) envEl.textContent = state.activeEnv || L().envNone;
     syncPolling();
     renderEnvPopover();
     renderSidebar();

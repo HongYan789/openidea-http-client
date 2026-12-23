@@ -1,0 +1,18 @@
+{
+  "Full-featured HTTP / WebSocket / Dubbo / Mock Server client for OpenIDEA, with SpringMVC navigation, JS pre/post/global scripts, Cookie Jar, Environments, and Image/HTML/PDF response previews.": "面向 OpenIDEA 的全功能 HTTP / WebSocket / Dubbo / Mock Server 客户端插件，支持 SpringMVC 导航、JS 前置/后置/全局脚本、Cookie 管理、多环境切换及图片/HTML/PDF 响应预览。",
+  "HTTP Client": "HTTP 客户端",
+  "HTTP Client: Run Request at Cursor": "HTTP 客户端: 运行光标处请求",
+  "HTTP Client: Run All Requests in File": "HTTP 客户端: 运行文件内所有请求",
+  "HTTP Client: Switch Environment": "HTTP 客户端: 切换运行环境",
+  "HTTP Client: Convert to cURL and Copy": "HTTP 客户端: 转换为 cURL 并复制",
+  "HTTP Client: Import Request from cURL": "HTTP 客户端: 从 cURL 导入请求",
+  "HTTP Client: Generate Request from SpringMVC Endpoint": "HTTP 客户端: 从 SpringMVC 接口生成请求",
+  "HTTP Client: Rescan SpringMVC & Dubbo APIs": "HTTP 客户端: 重新扫描 SpringMVC 与 Dubbo 接口",
+  "HTTP Client: Clear Stored Cookies": "HTTP 客户端: 清空本地 Cookies",
+  "HTTP Client: Stop All Mock Servers": "HTTP 客户端: 停止所有 Mock 服务",
+  "HTTP Client: Open Tool Window": "HTTP 客户端: 打开工具窗口",
+  "SpringMVC APIs": "SpringMVC 接口",
+  "HTTP Request": "HTTP 请求文件",
+  "HTTP Client Environment": "HTTP 客户端环境配置",
+  "HTTP Client Private Environment": "HTTP 客户端私有环境配置"
+}

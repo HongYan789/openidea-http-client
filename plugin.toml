@@ -1,6 +1,6 @@
 id = "hongyan.http-client"
 name = "HTTP Client Pro"
-version = "1.2.0"
+version = "1.2.1"
 description = "Full-featured HTTP / WebSocket / Dubbo / Mock Server client for OpenIDEA, with SpringMVC navigation, JS pre/post/global scripts, Cookie Jar, Environments, and Image/HTML/PDF response previews."
 authors = ["HongYan789"]
 license = "Apache-2.0"
@@ -147,13 +147,6 @@ title = "HTTP Client"
 icon = "icon.svg"
 location = "bottom"
 web = "web/index.html"
-
-[[contributes.customEditors]]
-id = "http-editor"
-title = "HTTP Client"
-patterns = ["*.http", "*.rest"]
-priority = "default"
-web = "web/editor.html"
 
 [[contributes.providers]]
 kinds = [

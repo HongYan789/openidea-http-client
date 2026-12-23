@@ -615,3 +615,43 @@ Method: getTenantIdsByDzsyWaitCheck
         Some("https://example.com/a.pdf")
     );
 }
+
+#[test]
+fn copy_as_curl_substitutes_active_env_and_file_variables() {
+    let mock = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "storage",
+        "clipboard",
+    ]);
+    mock.add_file(
+        "http-client.env.json",
+        r#"{"dev":{"HOST":"https://api.dev.example.com","CLIENT":"SYS"}}"#,
+    );
+    mock.add_file(
+        "http-client.private.env.json",
+        r#"{"dev":{"TOKEN":"secret-123"}}"#,
+    );
+    let http = r#"@path = /v1/users
+### Query
+POST {{HOST}}{{path}}
+Content-Type: application/json
+X-Client: {{CLIENT}}
+Authorization: Bearer {{TOKEN}}
+
+{"client":"{{CLIENT}}"}
+"#;
+    mock.open_editor("/project/test.http", "http", http, &[(2, 0, 2, 0)]);
+    let mut plugin = HttpClientPlugin::default();
+    let inv = mock.invocation();
+    plugin.run_command("switch-env", &inv, Some("dev")).unwrap();
+    let curl = plugin
+        .run_command("copy-as-curl", &inv, None)
+        .unwrap()
+        .expect("curl command");
+    assert!(curl.contains("https://api.dev.example.com/v1/users"), "got: {curl}");
+    assert!(curl.contains("X-Client: SYS"), "got: {curl}");
+    assert!(curl.contains("Authorization: Bearer secret-123"), "got: {curl}");
+    assert!(curl.contains(r#"{"client":"SYS"}"#), "got: {curl}");
+    assert!(!curl.contains("{{"), "unresolved variable remained: {curl}");
+}

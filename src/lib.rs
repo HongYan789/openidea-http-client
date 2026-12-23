@@ -41,6 +41,34 @@ const EDITOR_VIEW_ID: &str = "http-editor";
 const MAX_MEMORY_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_STORAGE_BODY_BYTES: usize = 64 * 1024;
 
+fn is_zh_locale() -> bool {
+    host::locale().to_ascii_lowercase().starts_with("zh")
+}
+
+fn enrich_error_message(raw: &str) -> String {
+    if raw.contains("is not granted") && raw.contains("net:") {
+        let host_name = raw
+            .split("net:")
+            .nth(1)
+            .and_then(|s| s.split_whitespace().next())
+            .unwrap_or("target host");
+        if is_zh_locale() {
+            return format!(
+                "{raw}\n\n提示：域名 {host_name} 尚未授权。\n\
+                 1) 若此前点击了「拒绝」或关闭了弹窗，OpenIDEA 会有 30 秒冷却期，请等待 30 秒后在 .http 编辑器中点击请求左侧运行图标（或按 ⌘⌥R），在弹出的权限框中选择「Always Allow / 始终允许」即可永久放行。\n\
+                 2) 注意：底部面板的「重新运行」按钮受宿主限制无法弹出授权框，首次访问新域名请从 .http 编辑器触发。"
+            );
+        } else {
+            return format!(
+                "{raw}\n\nTip: Host {host_name} has not been granted access yet.\n\
+                 1) If you previously clicked Deny or dismissed the prompt, OpenIDEA enforces a 30-second cooldown. Wait 30 seconds, then trigger the request from the .http editor gutter icon (or ⌘⌥R) and choose \"Always Allow\".\n\
+                 2) Note: The bottom panel \"Rerun\" button cannot trigger the net:ask prompt — approve new hosts from the .http editor first."
+            );
+        }
+    }
+    raw.to_string()
+}
+
 fn truncate_utf8_in_place(s: &mut String, max_bytes: usize, suffix: &str) {
     if s.len() <= max_bytes {
         return;
@@ -352,6 +380,7 @@ impl HttpClientPlugin {
         });
         let payload = serde_json::json!({
             "type": "state",
+            "locale": host::locale(),
             "activeEnv": self.active_env,
             "envNames": self.cached_envs.env_names,
             "envVars": self.cached_env_vars,
@@ -370,14 +399,6 @@ impl HttpClientPlugin {
             "endpointsCount": self.api_index.endpoints.len(),
         });
         let _ = host::post_view_message(VIEW_ID, &payload.to_string());
-
-        // Editor view only needs environment state — never blast response bodies to it.
-        let editor_payload = serde_json::json!({
-            "type": "state",
-            "activeEnv": self.active_env,
-            "envNames": self.cached_envs.env_names,
-        });
-        let _ = host::post_view_message(EDITOR_VIEW_ID, &editor_payload.to_string());
     }
 
     fn run_single_block(
@@ -480,7 +501,7 @@ impl HttpClientPlugin {
                         Ok(())
                     }
                     Err(e) => {
-                        let err_msg = e.to_string();
+                        let err_msg = enrich_error_message(&e.to_string());
                         let now = current_millis();
                         let rec = HttpResponseRecord {
                             id: format!("req-{now}"),
@@ -541,6 +562,13 @@ impl HttpClientPlugin {
         req: HttpRequestBlock,
         file_path: String,
     ) {
+        if let Some(err) = rec.error.take() {
+            let enriched = enrich_error_message(&err);
+            if rec.body_text.as_deref() == Some(err.as_str()) {
+                rec.body_text = Some(enriched.clone());
+            }
+            rec.error = Some(enriched);
+        }
         truncate_record_body(&mut rec, MAX_MEMORY_BODY_BYTES);
         self.executed_specs.insert(rec.id.clone(), (doc, req, file_path));
         self.latest_response = Some(rec.clone());
@@ -774,6 +802,8 @@ impl Plugin for HttpClientPlugin {
                     .editor()
                     .ok_or_else(|| Error::Failed("No active editor".to_string()))?;
                 let doc = editor.document()?;
+                let file_path = editor.path();
+                refresh_env_cache(self, project.as_ref(), &file_path);
                 let parsed = parse_http_document(&doc.text);
                 let line = editor
                     .selections()?
@@ -783,18 +813,55 @@ impl Plugin for HttpClientPlugin {
                 let req = request_at_line(&parsed, line)
                     .or_else(|| parsed.requests.first())
                     .ok_or_else(|| Error::NotFound("No HTTP request at cursor".to_string()))?;
-                let headers: Vec<(String, String)> = req
+
+                let effective_env = req
+                    .directive_value("env")
+                    .or(self.active_env.as_deref());
+                let (shared, pub_e, priv_e) = self.cached_envs.vars_for_env(effective_env);
+                let mut vctx = crate::variables::VariableContext::new(
+                    self.project_root.clone(),
+                    String::new(),
+                );
+                vctx.shared_env = shared;
+                vctx.public_env = pub_e;
+                vctx.private_env = priv_e;
+                vctx.global_vars = self.global_vars.clone();
+                let no_files = |_: &str| None;
+                for fv in &parsed.variables {
+                    let val = vctx.substitute(&fv.value, &no_files);
+                    vctx.file_vars.insert(fv.name.clone(), val);
+                }
+
+                let resolved_url = vctx.substitute(&req.url, &no_files);
+                let resolved_headers: Vec<(String, String)> = req
                     .headers
                     .iter()
-                    .map(|h| (h.name.clone(), h.value.clone()))
+                    .map(|h| (h.name.clone(), vctx.substitute(&h.value, &no_files)))
                     .collect();
-                let curl_cmd = request_to_curl(req, &req.url, &headers, req.body.as_deref());
-                host::copy_to_clipboard(&curl_cmd)?;
-                host::notify(
-                    NotificationLevel::Info,
-                    "Copied as cURL",
-                    "Request copied to clipboard as a cURL command.",
+                let resolved_body = req
+                    .body
+                    .as_deref()
+                    .map(|b| vctx.substitute(b, &no_files));
+                let curl_cmd = request_to_curl(
+                    req,
+                    &resolved_url,
+                    &resolved_headers,
+                    resolved_body.as_deref(),
                 );
+                host::copy_to_clipboard(&curl_cmd)?;
+                if is_zh_locale() {
+                    host::notify(
+                        NotificationLevel::Info,
+                        "已复制为 cURL",
+                        "已替换当前环境变量并复制 cURL 命令到剪贴板。",
+                    );
+                } else {
+                    host::notify(
+                        NotificationLevel::Info,
+                        "Copied as cURL",
+                        "Request copied to clipboard as a cURL command (with environment variables resolved).",
+                    );
+                }
                 Ok(Some(curl_cmd))
             }
 
@@ -1094,9 +1161,18 @@ impl Views for HttpClientPlugin {
                     if let Some(active) = self.active_dubbo.take() {
                         let _ = active.child.kill();
                         let title = active.req.display_title();
-                        let rec = cancelled_dubbo_record(&active, "已手动停止 Dubbo 请求");
+                        let msg = if is_zh_locale() {
+                            "已手动停止 Dubbo 请求"
+                        } else {
+                            "Dubbo request stopped by user"
+                        };
+                        let rec = cancelled_dubbo_record(&active, msg);
                         self.record_completed_response(rec, active.doc, active.req, active.file_path);
-                        host::notify(NotificationLevel::Info, &title, "已手动停止请求");
+                        host::notify(
+                            NotificationLevel::Info,
+                            &title,
+                            if is_zh_locale() { "已手动停止请求" } else { "Request stopped" },
+                        );
                     }
                     if let Some(ws) = self.ws_conn.take() {
                         let _ = ws.close();
