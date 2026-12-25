@@ -1,6 +1,6 @@
 id = "hongyan.http-client"
 name = "HTTP Client Pro"
-version = "1.2.1"
+version = "1.2.2"
 description = "Full-featured HTTP / WebSocket / Dubbo / Mock Server client for OpenIDEA, with SpringMVC navigation, JS pre/post/global scripts, Cookie Jar, Environments, and Image/HTML/PDF response previews."
 authors = ["HongYan789"]
 license = "Apache-2.0"
@@ -30,6 +30,11 @@ optional = [
   "process:python3",
   "process:node",
   "fs.read:~/Library/Application Support/ai.l0ng.openidea/scratches",
+  "fs.read:~/AppData/Roaming/ai.l0ng.openidea/scratches",
+  "fs.read:~/.local/share/ai.l0ng.openidea/scratches",
+  "fs.read:~/Downloads",
+  "fs.read:~/Desktop",
+  "fs.read:~/Documents",
 ]
 
 [[contributes.commands]]

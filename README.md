@@ -37,7 +37,7 @@ Every capability declared in `plugin.toml` is used strictly for the following pu
 | `net.http:localhost`, `net.http:127.0.0.1` | Optional | Send requests to local development servers and local Mock Servers. |
 | `clipboard`, `clipboard.read` | Optional | Copy requests as cURL commands and import cURL commands from the clipboard. |
 | `process:python3`, `process:node` | Optional | **Only needed for Dubbo / Mock Server (enable just one, e.g. `python3`; not needed for HTTP/WebSocket).** Runs the bundled zero-dependency scripts (`scripts/dubbo-invoke.py` / `.mjs` and `scripts/mock-server.py` / `.mjs`) since WASI plugins cannot open raw TCP sockets/listeners directly. |
-| `fs.read:~/Library/Application Support/ai.l0ng.openidea/scratches` | Optional | Read `http-client.env.json` / `http-client.private.env.json` placed alongside scratch `.http` files in OpenIDEA's macOS scratches directory. |
+| `fs.read:~/Downloads`, `~/Desktop`, `~/Documents` & `scratches` | Optional | Read user-referenced upload files (`< /path/to/file`) and scratch `http-client.env.json` files across macOS, Windows (`~` expands to `%USERPROFILE%`), and Linux. |
 
 ## Build & Install
 
@@ -56,6 +56,13 @@ Install in **OpenIDEA**:
 - From Disk: **Settings › Plugins › Gear icon › Install Plugin from Disk…** and select the `.oiplugin` package.
 
 ## Changelog
+
+### v1.2.2
+- **Fixed `multipart/form-data` Binary File Upload**:
+  - Added full external-file reading support (`project.read` → `.http` sibling path → `host::fs::read_bytes`) so `< /path/to/file` uploads work for both project-relative files and files outside the project (e.g. `~/Downloads/*.xlsx`), returning a clear actionable error instead of silently uploading the literal `< path` string when unreadable.
+  - Fixed RFC 7578 multipart framing to strip extra blank lines immediately before `< /path/to/file`, ensuring binary streams (such as `.xlsx` ZIP headers `PK\x03\x04`) start at byte 0 without stray leading `\r\n` bytes.
+  - Replaced raw binary garbage in the Request preview pane with clean file-size summaries (e.g. `< /path/to/file.xlsx (9830 bytes)`).
+- **Cross-Platform `fs.read` Optional Scopes**: Added optional `fs.read:~/Downloads`, `~/Desktop`, `~/Documents` plus Windows (`~/AppData/Roaming/ai.l0ng.openidea/scratches`) and Linux (`~/.local/share/ai.l0ng.openidea/scratches`) scratches paths.
 
 ### v1.2.1
 - **Native `.http` Text Editor by Default**: Removed legacy `[[contributes.customEditors]]` override so `.http` / `.rest` files always open directly in OpenIDEA's native text editor with protocol-specific gutter icons (blue HTTP / purple Dubbo `D`) and working `net:ask` host authorization dialogs.

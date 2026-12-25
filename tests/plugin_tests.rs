@@ -655,3 +655,75 @@ Authorization: Bearer {{TOKEN}}
     assert!(curl.contains(r#"{"client":"SYS"}"#), "got: {curl}");
     assert!(!curl.contains("{{"), "unresolved variable remained: {curl}");
 }
+
+#[test]
+fn multipart_file_upload_preserves_exact_binary_header_without_extra_blank_lines() {
+    let mock = MockHost::install().with_capabilities(&[
+        "project.read",
+        "editor.read",
+        "storage",
+        "net:127.0.0.1",
+        "net.http:127.0.0.1",
+    ]);
+    let fake_xlsx: Vec<u8> = vec![0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00, 0xDE, 0xAD];
+    mock.add_file_bytes("uploads/template.xlsx", &fake_xlsx);
+    let http = r#"### 九州众采-批量维护业务经理（Excel导入）
+POST http://127.0.0.1:8080/user/api/platform/usercompanyinfo/batchImportBusinessManager
+Content-Type: multipart/form-data; boundary=WebAppBoundary 
+
+
+--WebAppBoundary
+Content-Disposition: form-data; name="file"; filename="template.xlsx"
+Content-Type: application/octet-stream
+
+
+< ./uploads/template.xlsx
+--WebAppBoundary--
+"#;
+    mock.open_editor("/project/upload.http", "http", http, &[(1, 0, 1, 0)]);
+
+    let captured_body = std::rc::Rc::new(std::cell::RefCell::new(Vec::<u8>::new()));
+    let cap_clone = std::rc::Rc::clone(&captured_body);
+    mock.on_fetch(move |req| {
+        if let Some(b) = &req.body {
+            *cap_clone.borrow_mut() = b.clone();
+        }
+        Ok(HttpResponse {
+            status: 200,
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: br#"{"success":true}"#.to_vec(),
+        })
+    });
+
+    let mut plugin = HttpClientPlugin::default();
+    let inv = mock.invocation();
+    plugin.run_command("run-request", &inv, Some("0")).unwrap();
+
+    let wire = captured_body.borrow();
+    let expected_prefix = b"--WebAppBoundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"template.xlsx\"\r\nContent-Type: application/octet-stream\r\n\r\n";
+    assert!(
+        wire.starts_with(expected_prefix),
+        "multipart headers should end with a single CRLF CRLF before binary bytes, got: {:?}",
+        String::from_utf8_lossy(&wire[..wire.len().min(180)])
+    );
+    let after_headers = &wire[expected_prefix.len()..];
+    assert!(
+        after_headers.starts_with(&fake_xlsx),
+        "binary xlsx magic bytes PK\\x03\\x04 must appear immediately after single blank line (no extra leading CRLF), got: {:?}",
+        &after_headers[..after_headers.len().min(16)]
+    );
+    assert!(
+        after_headers[fake_xlsx.len()..].starts_with(b"\r\n--WebAppBoundary--\r\n"),
+        "closing boundary must follow binary bytes cleanly"
+    );
+
+    let rec = plugin.latest_response.as_ref().expect("response recorded");
+    assert_eq!(rec.status, 200);
+    assert!(
+        rec.request_body
+            .as_deref()
+            .unwrap_or("")
+            .contains("(10 bytes)"),
+        "request preview should summarize binary file size cleanly"
+    );
+}

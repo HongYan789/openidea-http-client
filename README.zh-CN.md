@@ -37,7 +37,7 @@
 | `net.http:localhost`、`net.http:127.0.0.1` | 可选 | 访问本地开发服务与本地 Mock Server。 |
 | `clipboard`、`clipboard.read` | 可选 | 复制请求为 cURL 命令以及从剪贴板导入 cURL。 |
 | `process:python3`、`process:node` | 可选 | **仅 Dubbo / Mock Server 需要（二选一即可，macOS 推荐只开 `python3`；纯 HTTP/WebSocket 用户可全部关闭）。** 因 WASI 插件无法直接发起原始 TCP 连接或监听本地端口，用于运行随插件自带的零依赖开源脚本。 |
-| `fs.read:~/Library/Application Support/ai.l0ng.openidea/scratches` | 可选 | 读取 macOS OpenIDEA 临时文件目录（`scratches`）下与 `.http` 同级的环境配置文件。 |
+| `fs.read:~/Downloads`、`~/Desktop`、`~/Documents` 及各平台 `scratches` | 可选 | 跨平台读取用户主动指定的上传文件（`< /path/to/file`）与临时目录环境配置（macOS / Linux 展开 `$HOME`，Windows 展开 `%USERPROFILE%`）。 |
 
 ## 构建与安装
 
@@ -56,6 +56,13 @@ cp target/wasm32-wasip2/release/openidea_http_client.wasm dist/plugin.wasm
 - 本地安装：**设置 › 插件 › 右上角齿轮 › 从磁盘安装插件…**，选择 `.oiplugin` 安装包即可。
 
 ## 更新日志
+
+### v1.2.2
+- **修复 `multipart/form-data` 二进制文件上传（如 Excel `.xlsx` 导入）**：
+  - 完善 `< /path/to/file` 文件读取链路（依次支持项目内相对路径、`.http` 同级路径以及 `host::fs::read_bytes` 项目外路径），读取失败或未授权时明确报错提示，不再静默发送 `< 路径` 纯文本。
+  - 修复 RFC 7578 multipart 边界分隔逻辑，自动忽略 `< /path` 前多余空行，避免向 `.xlsx` 等二进制流开头误拼 `\r\n` 导致文件头（`PK\x03\x04`）损坏无法解析。
+  - 请求预览栏不再展示二进制乱码，改为清晰的 `< 文件路径 (N bytes)` 摘要。
+- **跨平台 `fs.read` 目录补齐**：新增可选权限 `fs.read:~/Downloads`、`~/Desktop`、`~/Documents`，并补齐 Windows（`~/AppData/Roaming/ai.l0ng.openidea/scratches`）与 Linux（`~/.local/share/ai.l0ng.openidea/scratches`）临时目录支持。
 
 ### v1.2.1
 - **默认使用原生 `.http` 文本编辑器打开**：移除历史遗留的 `[[contributes.customEditors]]` 默认接管配置，重装后打开 `.http`/`.rest` 文件直接进入原生文本编辑器，正常显示蓝色 HTTP / 紫色 `D` Dubbo 自定义图标并正常触发 `net:ask` 域名授权弹窗。

@@ -93,9 +93,7 @@ fn start_dubbo_async(
     var_ctx.global_vars = global_vars.clone();
 
     let read_bytes = |p: &str| -> Option<Vec<u8>> {
-        let proj = project?;
-        let rel = resolve_relative_to_file(&root, file_path, p);
-        proj.read_bytes(&rel).ok().or_else(|| proj.read_bytes(p).ok())
+        read_upload_bytes(project, &root, file_path, p).ok()
     };
 
     for fv in &doc.variables {
@@ -162,8 +160,12 @@ fn start_dubbo_async(
         .map(|(k, v)| (k, var_ctx.substitute(&v, &read_bytes)))
         .collect();
 
-    let (_body_bytes, body_display) =
-        build_request_body(req, &resolved_headers, &mut var_ctx, &read_bytes);
+    let (_body_bytes, body_display) = build_request_body(
+        req,
+        &resolved_headers,
+        &mut var_ctx,
+        &|p| read_upload_bytes(project, &root, file_path, p),
+    )?;
 
     let timeout_ms = req
         .directive_value("readTimeout")
@@ -569,9 +571,7 @@ pub fn execute_http_request(
     var_ctx.global_vars = global_vars.clone();
 
     let read_bytes = |p: &str| -> Option<Vec<u8>> {
-        let proj = project?;
-        let rel = resolve_relative_to_file(&root, file_path, p);
-        proj.read_bytes(&rel).ok().or_else(|| proj.read_bytes(p).ok())
+        read_upload_bytes(project, &root, file_path, p).ok()
     };
 
     // Evaluate file variables `@k = v`
@@ -696,8 +696,8 @@ pub fn execute_http_request(
         req,
         &resolved_headers,
         &mut var_ctx,
-        &read_bytes,
-    );
+        &|p| read_upload_bytes(project, &root, file_path, p),
+    )?;
 
     // Timeout
     let timeout_ms = req
@@ -1340,26 +1340,86 @@ pub fn resolve_run_targets(
     }
 }
 
+fn read_upload_bytes(
+    project: Option<&Project>,
+    root: &str,
+    file_path: &str,
+    target: &str,
+) -> Result<Vec<u8>, String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Err("empty file path".to_string());
+    }
+    let mut last_err: Option<String> = None;
+
+    // 1. Try project-relative and project-direct paths first (requires only `project.read`)
+    if let Some(proj) = project {
+        let rel = resolve_relative_to_file(root, file_path, trimmed);
+        match proj.read_bytes(&rel) {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) => last_err = Some(e.to_string()),
+        }
+        let clean = trimmed.trim_start_matches("./");
+        if clean != rel {
+            if let Ok(bytes) = proj.read_bytes(clean) {
+                return Ok(bytes);
+            }
+        }
+        if trimmed != rel && trimmed != clean {
+            if let Ok(bytes) = proj.read_bytes(trimmed) {
+                return Ok(bytes);
+            }
+        }
+    }
+
+    // 2. Try sibling path relative to the `.http` file (covers scratches directory)
+    let norm_fp = file_path.replace('\\', "/");
+    if !trimmed.starts_with('/') && !trimmed.starts_with('~') {
+        if let Some((dir, _)) = norm_fp.rsplit_once('/') {
+            let clean = trimmed.trim_start_matches("./");
+            let sib = format!("{dir}/{clean}");
+            match host::fs::read_bytes(&sib) {
+                Ok(bytes) => return Ok(bytes),
+                Err(e) => last_err = Some(e.to_string()),
+            }
+        }
+    }
+
+    // 3. Try host filesystem read for absolute paths outside project (e.g. `/Users/.../Downloads/...`)
+    match host::fs::read_bytes(trimmed) {
+        Ok(bytes) => Ok(bytes),
+        Err(e) => Err(last_err
+            .map(|prev| format!("{e} ({prev})"))
+            .unwrap_or_else(|| e.to_string())),
+    }
+}
+
 fn build_request_body<F>(
     req: &HttpRequestBlock,
     headers: &[(String, String)],
     var_ctx: &mut VariableContext,
     read_bytes: &F,
-) -> (Option<Vec<u8>>, Option<String>)
+) -> Result<(Option<Vec<u8>>, Option<String>), Error>
 where
-    F: Fn(&str) -> Option<Vec<u8>>,
+    F: Fn(&str) -> Result<Vec<u8>, String>,
 {
+    let read_opt = |p: &str| read_bytes(p).ok();
+
     // Body directly from file `< ./file.txt`
     if let Some(file_ref) = &req.body_file_ref {
-        let resolved_path = var_ctx.substitute(file_ref, read_bytes);
-        if let Some(bytes) = read_bytes(&resolved_path) {
-            let preview = format!("< {} ({} bytes)", resolved_path, bytes.len());
-            return (Some(bytes), Some(preview));
-        }
+        let resolved_path = var_ctx.substitute(file_ref, &read_opt);
+        let bytes = read_bytes(&resolved_path).map_err(|reason| {
+            Error::Failed(format!(
+                "无法读取请求体文件 `{resolved_path}`: {reason}\n\
+                 请确认文件存在；若文件位于项目目录外（如 ~/Downloads），请在 Settings › Plugins › HTTP Client Pro › Permissions 中开启对应目录的 fs.read 权限，或将文件复制到项目目录内。"
+            ))
+        })?;
+        let preview = format!("< {} ({} bytes)", resolved_path, bytes.len());
+        return Ok((Some(bytes), Some(preview)));
     }
 
     let Some(raw_body) = &req.body else {
-        return (None, None);
+        return Ok((None, None));
     };
 
     let content_type = headers
@@ -1368,25 +1428,82 @@ where
         .map(|(_, v)| v.to_ascii_lowercase())
         .unwrap_or_default();
 
-    // Multipart form-data with embedded `< ./path` file parts
+    // Multipart form-data with embedded `< /path/to/file` binary parts (RFC 7578)
     if content_type.contains("multipart/form-data") {
         let mut out: Vec<u8> = Vec::new();
-        for line in raw_body.lines() {
+        let mut preview_lines: Vec<String> = Vec::new();
+        let lines: Vec<&str> = raw_body.lines().collect();
+        let mut in_part_headers = false;
+        let mut header_body_sep_emitted = false;
+
+        for idx in 0..lines.len() {
+            let line = lines[idx];
             let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("< ") {
-                let p = var_ctx.substitute(rest.trim(), read_bytes);
-                if let Some(file_bytes) = read_bytes(&p) {
-                    out.extend_from_slice(&file_bytes);
+
+            // Part boundary line (`--WebAppBoundary` or closing `--WebAppBoundary--`)
+            if trimmed.starts_with("--") && trimmed.len() > 2 && !trimmed.contains(' ') {
+                out.extend_from_slice(trimmed.as_bytes());
+                out.extend_from_slice(b"\r\n");
+                preview_lines.push(trimmed.to_string());
+                in_part_headers = !trimmed.ends_with("--");
+                header_body_sep_emitted = false;
+                continue;
+            }
+
+            if in_part_headers {
+                if trimmed.is_empty() {
+                    // Single CRLF separator between part headers and part body
                     out.extend_from_slice(b"\r\n");
+                    preview_lines.push(String::new());
+                    in_part_headers = false;
+                    header_body_sep_emitted = true;
+                } else {
+                    let sub = var_ctx.substitute(line, &read_opt);
+                    out.extend_from_slice(sub.as_bytes());
+                    out.extend_from_slice(b"\r\n");
+                    preview_lines.push(sub);
+                }
+                continue;
+            }
+
+            // Inside part body: skip extra blank lines immediately preceding `< /path/to/file`
+            // so we never prepend stray `\r\n` bytes to binary file streams (e.g. `.xlsx` ZIP header `PK\x03\x04`).
+            if trimmed.is_empty() {
+                let next_non_empty = lines[idx + 1..]
+                    .iter()
+                    .map(|l| l.trim())
+                    .find(|l| !l.is_empty());
+                if next_non_empty.is_some_and(|l| l.starts_with("< ") || l.starts_with("--")) {
                     continue;
                 }
             }
-            let sub = var_ctx.substitute(line, read_bytes);
+
+            if let Some(rest) = trimmed.strip_prefix("< ") {
+                let p = var_ctx.substitute(rest.trim(), &read_opt);
+                let file_bytes = read_bytes(&p).map_err(|reason| {
+                    Error::Failed(format!(
+                        "无法读取上传文件 `{p}`: {reason}\n\
+                         请确认文件存在；若文件位于项目目录外（如 ~/Downloads），请在 Settings › Plugins › HTTP Client Pro › Permissions 中开启对应目录的 fs.read 权限，或将文件复制到项目目录内。"
+                    ))
+                })?;
+                if !header_body_sep_emitted {
+                    out.extend_from_slice(b"\r\n");
+                    header_body_sep_emitted = true;
+                }
+                out.extend_from_slice(&file_bytes);
+                out.extend_from_slice(b"\r\n");
+                preview_lines.push(format!("< {} ({} bytes)", p, file_bytes.len()));
+                continue;
+            }
+
+            let sub = var_ctx.substitute(line, &read_opt);
             out.extend_from_slice(sub.as_bytes());
             out.extend_from_slice(b"\r\n");
+            preview_lines.push(sub);
         }
-        let preview = String::from_utf8_lossy(&out).to_string();
-        return (Some(out), Some(preview));
+
+        let preview = preview_lines.join("\n");
+        return Ok((Some(out), Some(preview)));
     }
 
     // Multiline form-urlencoded (`key1 = val1 &\n key2 = val2`)
@@ -1408,12 +1525,12 @@ where
             })
             .collect::<Vec<_>>()
             .join("&");
-        let sub = var_ctx.substitute(&joined, read_bytes);
-        return (Some(sub.as_bytes().to_vec()), Some(sub));
+        let sub = var_ctx.substitute(&joined, &read_opt);
+        return Ok((Some(sub.as_bytes().to_vec()), Some(sub)));
     }
 
-    let sub = var_ctx.substitute(raw_body, read_bytes);
-    (Some(sub.as_bytes().to_vec()), Some(sub))
+    let sub = var_ctx.substitute(raw_body, &read_opt);
+    Ok((Some(sub.as_bytes().to_vec()), Some(sub)))
 }
 
 fn classify_preview_kind(content_type: &str, body: &[u8]) -> String {
